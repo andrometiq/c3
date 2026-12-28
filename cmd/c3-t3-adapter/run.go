@@ -590,6 +590,7 @@ func (m *member) watch() {
 		if after > 0 && !m.isKnown {
 			err = m.server.Follow(m.ctx, m.id, 0, func(update t3.Update) error {
 				if update.Lost {
+					m.locked(func() { m.blocked = nil })
 					return nil
 				}
 				m.locked(func() {
@@ -613,8 +614,11 @@ func (m *member) watch() {
 				}
 			})
 			wake(m.hasWork)
-		} else if m.ctx.Err() == nil {
-			log.Printf("t3: following thread %s: %v", m.id, err)
+		} else {
+			m.locked(func() { m.blocked = nil })
+			if m.ctx.Err() == nil {
+				log.Printf("t3: following thread %s: %v", m.id, err)
+			}
 		}
 		m.rest(30 * m.delay)
 	}
@@ -632,7 +636,7 @@ func (m *member) take(update t3.Update) error {
 	var idleSince time.Time
 	err := m.change(func() {
 		if m.isCurrent = !update.Lost && (m.isCurrent || update.Snapshot || update.Events == nil); update.Lost {
-			m.wasLost = true
+			m.blocked, m.wasLost = nil, true
 			return
 		}
 		m.isMuted = off[t3.Forwarding] != ""
@@ -799,11 +803,14 @@ func (m *member) handOverNext(ctx context.Context) error {
 // situation is what a message to T3 may wait for. When it changes, the next try is due.
 func (m *member) situation() (now string) {
 	m.locked(func() {
-		run, stops := m.runs[m.currentRun()], []int64{}
+		run, stops, blocked := m.runs[m.currentRun()], []int64{}, ""
+		if m.blocked != nil {
+			blocked = m.blocked.Reason
+		}
 		for _, chat := range m.Chats {
 			stops = append(stops, chat.StoppedAt)
 		}
-		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
+		now = fmt.Sprint(len(m.pushed), stops, m.isCurrent, blocked, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
 	})
 	return now
 }
@@ -1264,12 +1271,21 @@ func (r *runner) heard(err error) {
 		about, text = "key", "T3 no longer accepts C3's key; run `c3-broker t3 on`. Your messages are kept."
 	case err != nil: // T3 is away; it says so itself, and the messages wait
 		log.Printf("t3: %v", err)
+		r.mu.Lock()
+		for _, m := range r.members {
+			m.locked(func() { m.blocked = nil })
+			wake(m.hasWork)
+		}
+		r.mu.Unlock()
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.trouble = func(m *member) {
 		_ = m.change(func() {
+			if err != nil {
+				m.blocked = nil
+			}
 			for _, chat := range m.Chats {
 				if m.tell(chat, "T3", about, text); err == nil {
 					m.untell(chat, "T3")

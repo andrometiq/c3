@@ -25,6 +25,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // TestMain also plays the broker's daemon, and T3's command: `c3-broker t3` starts this binary, which passes
@@ -84,7 +85,7 @@ func newStandInT3(t *testing.T) *standInT3 {
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
 	t.Setenv("T3CODE_HOME", stand.home)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir()) // no broker there
+	t.Setenv("XDG_RUNTIME_DIR", testutil.ShortTempDir(t)) // no broker there
 	return stand
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 var (
@@ -34,7 +35,9 @@ func TestRecoveredBoardOutputIsNeverReplayedAsDM(t *testing.T) {
 // again, so the broker can restore the board without an explicit attach.
 func TestDesktopRecoversAfterBrokerRestart(t *testing.T) {
 	t.Setenv("PATH", t.TempDir()) // nothing to spawn as a broker
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	runDir := testutil.ShortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	t.Setenv("LOCALAPPDATA", runDir)
 	t.Setenv("C3_DESKTOP_SESSION", "desktop-board-session")
 	t.Setenv("C3_DESKTOP_CWD", "/projects/c3")
 	sockPath, err := c3dir.SocketPath()

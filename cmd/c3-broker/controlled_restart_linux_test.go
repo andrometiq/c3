@@ -12,13 +12,14 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // A broker that exited but was never reaped by its parent is a zombie. kill(pid,
 // 0) still succeeds on it, so a restart that took that as "still running" waited
 // out its 91s budget and refused to start the successor, leaving no broker.
 func TestControlledRestartTreatsZombieBrokerAsExited(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("XDG_RUNTIME_DIR", testutil.ShortTempDir(t))
 	old := exec.Command("true")
 	if err := old.Start(); err != nil {
 		t.Fatal(err)

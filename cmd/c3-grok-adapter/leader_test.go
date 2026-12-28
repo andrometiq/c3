@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // fakeLeader is a minimal leader that accepts one client, expects register,
 // then serves ACP session/load + session/prompt.
 func startFakeLeader(t *testing.T) (sockPath string, prompts *[]string, cleanup func()) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	sockPath = filepath.Join(dir, "leader.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {

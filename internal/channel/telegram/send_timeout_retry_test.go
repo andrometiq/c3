@@ -427,6 +427,72 @@ func TestCardFinalEditRetriesOnceAndRespectsStop(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("too-long final edit still clears buttons", func(t *testing.T) {
+		var methods []string
+		var clearMarkup any
+		client := &scriptedBotClient{
+			handler: func(_ context.Context, method string, params map[string]any, _ int) (json.RawMessage, error) {
+				methods = append(methods, method)
+				if method == "editMessageText" {
+					return nil, &gotgbot.TelegramError{Code: 400, Description: "Bad Request: MESSAGE_TOO_LONG"}
+				}
+				if method == "editMessageReplyMarkup" {
+					clearMarkup = params["reply_markup"]
+					return json.RawMessage(`{"message_id":7,"date":0,"chat":{"id":42,"type":"private"}}`), nil
+				}
+				return json.RawMessage(`true`), nil
+			},
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		c := &Channel{
+			host:      &fakeHost{},
+			bot:       &gotgbot.Bot{Token: "123:secret", BotClient: client},
+			ctx:       ctx,
+			cancel:    cancel,
+			rate:      newRateLimiter(),
+			reach:     newReachability(),
+			endpoints: []string{""},
+		}
+		defer c.Stop()
+
+		_, err := c.EditMessage(c3types.EditArgs{
+			ChatID: 42, MessageID: 7, Text: "question\n\n✅ answer", Markup: c3types.MarkupMarkdown,
+			Buttons: [][]c3types.Button{},
+		})
+		if err == nil {
+			t.Fatal("expected MESSAGE_TOO_LONG error to still be returned")
+		}
+		if len(methods) != 3 || methods[0] != "editMessageText" || methods[1] != "editMessageText" || methods[2] != "editMessageReplyMarkup" {
+			t.Fatalf("methods = %v, want [editMessageText editMessageText editMessageReplyMarkup]", methods)
+		}
+		kb, ok := clearMarkup.(gotgbot.InlineKeyboardMarkup)
+		if !ok || kb.InlineKeyboard == nil || len(kb.InlineKeyboard) != 0 {
+			t.Fatalf("clear reply_markup = %#v, want non-nil empty InlineKeyboardMarkup", clearMarkup)
+		}
+	})
+
+	t.Run("rich final edit explicitly clears buttons", func(t *testing.T) {
+		client := &captureBotClient{}
+		c := &Channel{
+			host:      &fakeHost{},
+			bot:       &gotgbot.Bot{Token: "123:secret", BotClient: client},
+			ctx:       context.Background(),
+			rate:      newRateLimiter(),
+			reach:     newReachability(),
+			endpoints: []string{""},
+		}
+		if _, err := c.EditMessage(c3types.EditArgs{
+			ChatID: 42, MessageID: 7, Text: richTableText, Markup: c3types.MarkupMarkdown,
+			Buttons: [][]c3types.Button{},
+		}); err != nil {
+			t.Fatalf("EditMessage: %v", err)
+		}
+		kb, ok := client.params["reply_markup"].(*gotgbot.InlineKeyboardMarkup)
+		if !ok || kb == nil || kb.InlineKeyboard == nil || len(kb.InlineKeyboard) != 0 {
+			t.Fatalf("rich reply_markup = %#v, want non-nil empty InlineKeyboardMarkup", client.params["reply_markup"])
+		}
+	})
 }
 
 type recordingHost struct {

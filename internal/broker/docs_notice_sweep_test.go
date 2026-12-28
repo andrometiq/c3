@@ -20,7 +20,7 @@ func TestDocsQuoteAllNoticeExamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(data)
+		return strings.ReplaceAll(string(data), "\r\n", "\n")
 	}
 	readme := read("../../README.md")
 	usage := read("../../docs/USAGE.md")

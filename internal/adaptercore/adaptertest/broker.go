@@ -3,7 +3,6 @@ package adaptertest
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 const (
@@ -40,11 +40,7 @@ type restartableBroker struct {
 // startBroker must run before the adapter connects: it points every C3 path at folders of the test's own.
 func startBroker(t *testing.T) *restartableBroker {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "c3") // a socket path has little room, too little for t.TempDir
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := testutil.ShortTempDir(t)
 	t.Setenv("PATH", dir) // no c3-broker to start
 	t.Setenv("C3_QUEUE_DIR", filepath.Join(dir, "queue"))
 	for _, key := range []string{"XDG_RUNTIME_DIR", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME"} {

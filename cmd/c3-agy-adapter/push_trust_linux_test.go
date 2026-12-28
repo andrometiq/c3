@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // startForeignProcess starts a live process that is not an ancestor of this
@@ -167,7 +168,7 @@ func TestReparentedAdapterTrustsNoOwner(t *testing.T) {
 	owner := os.Getpid()
 	peer := startForeignProcess(t)
 
-	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	ln, err := net.Listen("unix", filepath.Join(testutil.ShortTempDir(t), "s.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestReparentedAdapterTrustsNoOwner(t *testing.T) {
 // Socket discovery uses only this process's own agy's socket: another live
 // session's socket is never picked, even when it is the only one.
 func TestDiscoverPushSocketNeverPicksAnotherSessionsSocket(t *testing.T) {
-	runtimeDir := t.TempDir()
+	runtimeDir := testutil.ShortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("C3_AGY_PUSH_SOCK", "")
 	dir := filepath.Join(runtimeDir, "c3")
@@ -353,7 +354,7 @@ func receivedLine(t *testing.T, got <-chan string) string {
 // listens, under a socket named for itself (refused: it is not its own child)
 // and then for its parent (accepted).
 func TestRegisterSendsNothingToAListenerItsAgyDidNotStart(t *testing.T) {
-	runtimeDir := t.TempDir()
+	runtimeDir := testutil.ShortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	t.Setenv("C3_AGY_PUSH_SOCK", "")
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "127.0.0.1:9")
@@ -403,7 +404,7 @@ func TestPushSocketClientChecksThePath(t *testing.T) {
 		return path
 	}
 	private := func() string {
-		dir := t.TempDir()
+		dir := testutil.ShortTempDir(t)
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -459,7 +460,7 @@ func TestPushControlStatusNonDescendant(t *testing.T) {
 	foreignOwner := startForeignProcess(t)
 	standInOwner(t, foreignOwner)
 
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

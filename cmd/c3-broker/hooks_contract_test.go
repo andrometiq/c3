@@ -15,6 +15,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/autohook"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 type pluginHooks struct {
@@ -83,7 +84,7 @@ func TestPreToolUseHookBinaryKeepsAllowWhenDeliveryFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hooks are silent on Windows: the broker peer can't be verified")
 	}
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	buildBroker(t, dir)
 	listener, err := net.Listen("unix", filepath.Join(dir, "c3.sock"))
 	if err != nil {
@@ -125,7 +126,7 @@ func TestPreToolUseHookBinaryAsksTheBrokerAboutAttachmentReads(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hooks are silent on Windows: the broker peer can't be verified")
 	}
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	buildBroker(t, dir)
 	cache := filepath.Join(dir, "cache")
 	attachment := filepath.Join(cache, "c3", "telegram", "attachments", "AQADunique_photo.jpg")

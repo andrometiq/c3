@@ -15,6 +15,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 var (
@@ -28,7 +29,9 @@ var (
 func RunSession(t *testing.T, server *mcp.Server, s *adaptercore.Session, start func(ctx context.Context)) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	runDir := testutil.ShortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	t.Setenv("LOCALAPPDATA", runDir)
 	adapterSide, brokerSide := net.Pipe()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	requests := make(chan json.RawMessage, 16)

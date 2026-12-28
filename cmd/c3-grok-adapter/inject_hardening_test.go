@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // ─── Attribution hardening ───────────────────────────────────────────────────
@@ -197,7 +198,7 @@ func TestSessionIDFromActiveSessions_PIDZeroIsNotAlive(t *testing.T) {
 // conn after a failed prompt can reconnect.
 func startScriptedLeader(t *testing.T, onPrompt func(write func(v any), id any, text string)) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "leader.sock")
+	sock := filepath.Join(testutil.ShortTempDir(t), "leader.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen: %v", err)

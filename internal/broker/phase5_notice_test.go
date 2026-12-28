@@ -675,8 +675,9 @@ func TestDocsQuotePhase5NoticeContracts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		text := strings.ReplaceAll(string(body), "\r\n", "\n")
 		for _, quote := range doc.quotes {
-			if !strings.Contains(string(body), quote) {
+			if !strings.Contains(text, quote) {
 				t.Errorf("%s missing %q", doc.path, quote)
 			}
 		}

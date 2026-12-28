@@ -14,6 +14,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // frameSink drains every frame the adapter writes to its broker connection.
@@ -80,7 +81,7 @@ func waitForSocket(t *testing.T, path string) {
 // channel.
 func newClaimAdapter(t *testing.T, convID string) (*adapter, *frameSink, chan string) {
 	t.Helper()
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

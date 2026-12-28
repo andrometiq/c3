@@ -901,9 +901,10 @@ func (m *member) takeAnswer(ctx context.Context, chat *chatState, keys []string,
 	}
 	var asked card
 	var isForOther, isCurrent bool
+	var blocked *t3.CallError
 	batch = slices.DeleteFunc(slices.Clone(batch), isNoted)
 	_ = m.change(func() {
-		if asked, isCurrent = open(), m.isCurrent; asked.id == "" || len(batch) == 0 || slices.Contains(m.Handed, keys[0]) {
+		if asked, isCurrent, blocked = open(), m.isCurrent, m.blocked; asked.id == "" || len(batch) == 0 || slices.Contains(m.Handed, keys[0]) {
 			isForOther = true
 			return
 		}
@@ -921,6 +922,8 @@ func (m *member) takeAnswer(ctx context.Context, chat *chatState, keys []string,
 	switch {
 	case isForOther:
 		return false, nil
+	case !isCurrent && blocked != nil:
+		return false, &t3.CallError{Method: blocked.Method, Request: blocked.Request, Reason: blocked.Reason}
 	case !isCurrent: // whether it is still open will show
 		return false, t3.ErrDown
 	}

@@ -22,15 +22,11 @@ lands; git history keeps the rest.
 - After a cancelled fetch in Claude Code or Antigravity the next one says "queue is empty"; the messages come a minute
   later. In Grok, a fetch that takes only a part can make messages show twice, and one that leaves nothing can leave
   them queued.
-- A question card whose last edit fails keeps its buttons.
-- A tap on an unknown permission id reads "already answered or expired" (`permAnswerGoneText`); say "no longer active".
-- A bare `attach` in an attached session should say how to switch.
 - A replayed attach to the private chat may end at the `disambiguate_dm` question, and one outside the default group may
   miss its topic. Test it with a topic named "dm".
 - Browser checks still have `continue-on-error: true` on the hosted runner (`.github/workflows/ci.yml`); take
   `continue-on-error` out once they pass there.
-- Documents behind the code: `DECISIONS.md` D051 (the adapter does treat some agents differently) and `docs/USAGE.md` on
-  the start after a reboot.
+- Documents behind the code: `docs/USAGE.md` on the start after a reboot.
 
 ## The T3 steps
 

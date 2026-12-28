@@ -61,7 +61,7 @@ const permCallbackPrefix = c3types.CallbackPrefixPerm
 // echo the prompt body.
 const (
 	permAnswerNotAuthorizedText = "⛔ Not authorized — only a DM-paired C3 operator can answer a permission prompt. Tap ignored."
-	permAnswerGoneText          = "⌛ This permission prompt is no longer active — already answered or expired."
+	permAnswerGoneText          = "⌛ This permission prompt is no longer active."
 	permAnswerWrongRouteText    = "⚠️ This prompt belongs to a different chat/topic — tap not processed."
 	permAnswerWrongMessageText  = "⚠️ This button is not the one this prompt was sent with — tap not processed."
 	permAnswerSentText          = "📨 Already sent — waiting to hear what came of it."

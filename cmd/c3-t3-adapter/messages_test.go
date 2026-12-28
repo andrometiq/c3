@@ -90,6 +90,44 @@ func TestAMessageForAThreadThatT3StopsShowingIsKept(t *testing.T) {
 	}
 }
 
+// When T3 refuses a thread and then quits, the stale refusal reason is cleared so the chat hears that T3 is away,
+// not the old refusal; and while T3 refuses, a typed answer to an open question hears why instead of waiting silently.
+func TestRefusedThreadThenT3QuitsAndTypedAnswer(t *testing.T) {
+	t.Run("typed answer hears refusal", func(t *testing.T) {
+		server, chat, adapter := chatting(t)
+		server.tell(askedAt(asks("a", 10, "["+backup+"]"), time.Now(), "run:1")...)
+		eventually(t, "the card", func() bool { return len(chat.received()) == 1 })
+		server.set(func() { server.unopened = &t3.CallError{Reason: "No.", LacksRight: true} })
+		m := adapter.members[threadID]
+		eventually(t, "C3 knows that T3 refuses", func() (isBlocked bool) { m.locked(func() { isBlocked = m.blocked != nil }); return isBlocked })
+		chat.push(writtenNext(2, "yes"))
+		eventually(t, "refusal told", func() bool {
+			return slices.Contains(chat.received(), "T3 can't open this thread: No. C3 tries again.")
+		})
+		server.set(func() { server.unopened = nil })
+		eventually(t, "answer delivered", func() bool { return len(server.answers()) == 1 })
+	})
+
+	t.Run("refusal cleared when T3 quits", func(t *testing.T) {
+		was := awayPatience
+		awayPatience = 1
+		t.Cleanup(func() { awayPatience = was })
+		server, chat, adapter := chatting(t)
+		server.set(func() { server.unopened = &t3.CallError{Reason: "No."} })
+		m := adapter.members[threadID]
+		eventually(t, "C3 knows that T3 refuses", func() (isBlocked bool) { m.locked(func() { isBlocked = m.blocked != nil }); return isBlocked })
+		server.set(func() { server.unopened = nil; server.isDown = true })
+		eventually(t, "stale refusal cleared", func() (isClear bool) { m.locked(func() { isClear = m.blocked == nil }); return isClear })
+		chat.push(message(2, "two"))
+		waitForChat(t, chat, "T3 isn't running, or C3 can't reach it. Your messages are kept.")
+		for _, line := range chat.received() {
+			if strings.Contains(line, "T3 can't open this thread") {
+				t.Errorf("chat got stale refusal after T3 quit: %q", line)
+			}
+		}
+	})
+}
+
 func TestNoMessageRunsWithFullAccess(t *testing.T) {
 	chat, server := newFakeBroker(t), newFakeT3()
 	tries := make(chan struct{}, 1000)

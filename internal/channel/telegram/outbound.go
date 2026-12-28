@@ -557,6 +557,17 @@ func (c *Channel) editMessageOnce(ctx context.Context, args c3types.EditArgs) (*
 			plainOpts.ParseMode = ""
 			_, _, err = c.bot.EditMessageTextWithContext(ctx, args.Text, &plainOpts)
 		}
+		if err != nil && args.Buttons != nil && len(args.Buttons) == 0 && (isTooLong(err) || isParseEntityError(err)) {
+			// Text edit was refused for length or markup; still clear the card's buttons.
+			if _, _, clearErr := c.bot.EditMessageReplyMarkupWithContext(ctx, &gotgbot.EditMessageReplyMarkupOpts{
+				ChatId:      args.ChatID,
+				MessageId:   args.MessageID,
+				ReplyMarkup: gotgbot.InlineKeyboardMarkup{InlineKeyboard: [][]gotgbot.InlineKeyboardButton{}},
+				RequestOpts: c.requestOptsFor("editMessageReplyMarkup"),
+			}); clearErr != nil && !isMessageNotModified(clearErr) {
+				c.logf("telegram: clear card buttons failed chat=%d msg=%d: %v", args.ChatID, args.MessageID, clearErr)
+			}
+		}
 		return uncertainSendErr(ctx, "message edit", err)
 	}); err != nil {
 		return nil, err

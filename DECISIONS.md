@@ -481,8 +481,11 @@ once T3 shows it: what T3 shows by then has the raise in it, if there was one.
 **Decision:** one process, `c3-t3-adapter`, speaks for every thread of a T3 Code
 that is connected to a topic. It follows the thread through T3's own API, puts
 chat messages into it and brings the final answers back, whatever agent runs
-there. It has no code for a kind of agent; what works with which one is in
-`docs/USAGE.md`. C3's own adapters come up without tools inside T3. For what an
+there. Most of its work is the same for every agent, with small branches where
+T3's drivers differ: the safe mode for ACP and unlisted drivers, which drivers
+receive the thread's id on C3's tool calls, Claude Code's approval hooks,
+Antigravity's tool-approval rules and session copies, and importing terminal
+sessions; what works with which agent is in `docs/USAGE.md`. C3's own adapters come up without tools inside T3. For what an
 agent waits for, what T3 lists as open decides which cards the chat has, and T3
 says how each ended. It is off until the owner runs `c3-broker t3 on`, and works
 only with the versions of T3 whose records it knows: a missing field turns off

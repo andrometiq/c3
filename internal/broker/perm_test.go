@@ -390,8 +390,8 @@ func TestResolvePerm_TapOutcomes_AllAnswered(t *testing.T) {
 	for _, a := range answers {
 		byID[a.CallbackID] = a
 	}
-	if a := byID["cb-unknown"]; !strings.Contains(a.Text, "no longer active") {
-		t.Errorf("unknown-id answer should say the prompt is gone; got %q", a.Text)
+	if a := byID["cb-unknown"]; !strings.Contains(a.Text, "no longer active") || strings.Contains(a.Text, "already answered") || strings.Contains(a.Text, "expired") {
+		t.Errorf("unknown-id answer should say only that the prompt is no longer active; got %q", a.Text)
 	}
 	if _, ok := byID["cb-malformed"]; !ok {
 		t.Error("malformed perm payload must still be answered (bare ack)")

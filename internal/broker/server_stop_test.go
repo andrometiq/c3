@@ -8,6 +8,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // TestServer_StopUnblocksParkedConnection is the direct regression guard for the
@@ -21,7 +22,7 @@ import (
 // whole point: a live adapter stays connected, and shutdown must not depend on it
 // hanging up.
 func TestServer_StopUnblocksParkedConnection(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	sockPath := filepath.Join(dir, "test.sock")
 
 	b := newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1})

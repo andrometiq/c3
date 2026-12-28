@@ -9,10 +9,11 @@ import (
 
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func TestServer_AnswersOnceItServes(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	sockPath := filepath.Join(dir, "test.sock")
 
 	b := newTestBroker(t, &mappings.MappingsFile{SchemaVersion: 1})

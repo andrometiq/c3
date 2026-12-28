@@ -24,6 +24,7 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mode"
 	"github.com/Andrometiq/c3/internal/termtitle"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // Words are what an adapter alone says or does in the tools that all of them handle the same way.
@@ -137,7 +138,9 @@ var forwarded = []string{"reply", "react", "edit_message", "poll", "stop_poll", 
 func RunTools(t *testing.T, build func() *mcp.Server, s *adaptercore.Session, start func(ctx context.Context), words Words) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir()) // no broker to start after the connection ends
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	runDir := testutil.ShortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	t.Setenv("LOCALAPPDATA", runDir)
 	title := CaptureTitle(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	s.HelloAck.Capabilities = &c3types.Capabilities{Channel: "telegram"} // the instructions describe this one

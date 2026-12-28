@@ -1,28 +1,36 @@
 package broker
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestHealthFilePath_XDGStateHome(t *testing.T) {
 	t.Setenv("C3_HEALTH_FILE", "") // override off
-	t.Setenv("XDG_STATE_HOME", "/tmp/xdgstate")
-	if got := HealthFilePath(); got != "/tmp/xdgstate/c3/health.json" {
-		t.Errorf("HealthFilePath with XDG set = %q, want /tmp/xdgstate/c3/health.json", got)
+	base := filepath.FromSlash("/tmp/xdgstate")
+	t.Setenv("XDG_STATE_HOME", base)
+	want := filepath.Join(base, "c3", "health.json")
+	if got := HealthFilePath(); got != want {
+		t.Errorf("HealthFilePath with XDG set = %q, want %q", got, want)
 	}
 }
 
 func TestHealthFilePath_FallbackHome(t *testing.T) {
 	t.Setenv("C3_HEALTH_FILE", "")
 	t.Setenv("XDG_STATE_HOME", "")
-	t.Setenv("HOME", "/home/tester")
-	want := "/home/tester/.local/state/c3/health.json"
+	home := filepath.FromSlash("/home/tester")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	want := filepath.Join(home, ".local", "state", "c3", "health.json")
 	if got := HealthFilePath(); got != want {
 		t.Errorf("HealthFilePath fallback = %q, want %q", got, want)
 	}
 }
 
 func TestHealthFilePath_EnvOverride(t *testing.T) {
-	t.Setenv("C3_HEALTH_FILE", "/custom/h.json")
-	if got := HealthFilePath(); got != "/custom/h.json" {
-		t.Errorf("HealthFilePath override = %q, want /custom/h.json", got)
+	custom := filepath.FromSlash("/custom/h.json")
+	t.Setenv("C3_HEALTH_FILE", custom)
+	if got := HealthFilePath(); got != custom {
+		t.Errorf("HealthFilePath override = %q, want %q", got, custom)
 	}
 }

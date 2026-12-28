@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func agyTestEnv(budget time.Duration, attachmentDirs ...string) hookEnv {
@@ -28,7 +29,7 @@ func agyTestEnv(budget time.Duration, attachmentDirs ...string) hookEnv {
 
 func startFakeAgyBroker(t *testing.T, handler func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte)) string {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "c3.sock")
+	sock := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

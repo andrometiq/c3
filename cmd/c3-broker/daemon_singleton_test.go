@@ -20,13 +20,16 @@ import (
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // daemonWithTelegram points runDaemon at empty folders, a config with Telegram
 // and a stand-in for its API, whose calls it counts.
 func daemonWithTelegram(t *testing.T) *atomic.Int32 {
 	t.Helper()
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	runDir := testutil.ShortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	t.Setenv("LOCALAPPDATA", runDir)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

@@ -57,6 +57,9 @@ func FormatAttached(a *AttachedMsg) string {
 			}
 			s += "\nholding: " + strings.Join(labels, ", ") + " · output: " + output
 		}
+		if a.AlreadyAttached {
+			s += "\nTo switch, attach to another target (for example attach(name=\"<name>\"), attach(target=\"dm\"), or /c3:attach <target>); call topics to see the list."
+		}
 		return s
 	}
 	if a.NeedsConfirmation && a.Proposal != nil {

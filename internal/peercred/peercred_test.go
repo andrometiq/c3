@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func TestVerifySameUserAcceptsOwnSocket(t *testing.T) {
-	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	listener, err := net.Listen("unix", filepath.Join(testutil.ShortTempDir(t), "s.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +43,7 @@ func TestVerifySameUserAcceptsOwnSocket(t *testing.T) {
 }
 
 func TestVerifySameUserRefusesDifferentUser(t *testing.T) {
-	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	listener, err := net.Listen("unix", filepath.Join(testutil.ShortTempDir(t), "s.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // --- fake dcode TUI event socket -----------------------------------------
@@ -220,7 +221,7 @@ func startReader(t *testing.T, a *adapter) {
 // count=covered and the delivery token echoed. Any broken link in that chain
 // silently corrupts the durable queue, so every hop is asserted here.
 func TestInboundInjectThenAck(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	tui := newFakeEventTUI(t, dir)
 
 	c1, c2 := net.Pipe()
@@ -296,7 +297,7 @@ func TestInjectedPromptOriginRouteTags(t *testing.T) {
 		{name: "multi-web", routes: []ipc.RouteRef{telegram, web}, output: web, in: c3types.Inbound{Channel: "web", ChatID: 42, MessageID: 53, Text: "hello"}, prefix: "[web] "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testutil.ShortTempDir(t)
 			tui := newFakeEventTUI(t, dir)
 			a := newAdapter()
 			a.eventPath = filepath.Join(dir, "events.sock")
@@ -314,7 +315,7 @@ func TestInjectedPromptOriginRouteTags(t *testing.T) {
 // NEVER be acked — acking one would consume a real queued message the event
 // never delivered. It is still injected so the agent sees it.
 func TestEventInboundInjectedButNeverAcked(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	tui := newFakeEventTUI(t, dir)
 
 	c1, c2 := net.Pipe()
@@ -360,7 +361,7 @@ func TestEventInboundInjectedButNeverAcked(t *testing.T) {
 // A NACK from the TUI ({"ok":false}) means the prompt did NOT land: the
 // adapter must NOT ack the broker, leaving the line queued for fetch_queue.
 func TestInjectNackMeansNoBrokerAck(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.ShortTempDir(t)
 	tui := newFakeEventTUI(t, dir)
 	tui.mu.Lock()
 	tui.nackNext = true
@@ -486,7 +487,7 @@ func TestMCPServerNameAndTools(t *testing.T) {
 // A message sent to another window's socket is typed into that window and
 // acknowledged, so its being the only one there doesn't make it ours.
 func TestAnotherWindowsOnlySocketIsRefused(t *testing.T) {
-	runtime := t.TempDir()
+	runtime := testutil.ShortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", runtime)
 	t.Setenv("C3_DCODE_EVENT_SOCK", "")
 	if err := os.Mkdir(filepath.Join(runtime, "deepagents"), 0o700); err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 const adapterFolder = "TEST_ADAPTER_FOLDER" // set in the process that is the adapter
@@ -38,11 +39,7 @@ func StandsDownInsideT3(t *testing.T, run func() error) {
 		}
 		return
 	}
-	folder, err := os.MkdirTemp("", "c3") // a socket's path has little room
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(folder) })
+	folder := testutil.ShortTempDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", folder)
 	path, err := c3dir.SocketPath()
 	if err != nil {

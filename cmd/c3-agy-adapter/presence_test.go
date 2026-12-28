@@ -14,6 +14,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // fakeProc builds <root>/<pid>/fd with one symlink per target, the shape
@@ -288,7 +289,7 @@ func TestPopUINudgesRegisterOnceWhenAttachedWithoutPush(t *testing.T) {
 
 // The hook renders system notes as system steps, ahead of any message.
 func TestPreInvocationHookRendersSystemNotes(t *testing.T) {
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

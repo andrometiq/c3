@@ -18,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // The Phase 0 loop through the real broker socket and the real hook client,
@@ -52,7 +53,7 @@ func listenAuto(t *testing.T, f *autoFixture) string {
 	mf := f.b.Mappings().Clone()
 	mf.AddAllowedGroup(f.route.ChatID)
 	f.b.SetMappings(mf)
-	path := filepath.Join(t.TempDir(), "c3.sock")
+	path := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	server, err := Listen(path, f.b)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +264,7 @@ func TestAutoHooksSilentAndFastWhenOff(t *testing.T) {
 	mf.AddAllowedGroup(f.route.ChatID)
 	f.b.SetMappings(mf)
 
-	socketPath := filepath.Join(t.TempDir(), "c3.sock")
+	socketPath := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatal(err)

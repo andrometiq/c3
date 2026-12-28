@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // autoTestSend is one card or document the fake channel accepted.
@@ -1827,7 +1829,7 @@ func TestBrokerSocketOwnerOnly(t *testing.T) {
 		t.Skip("socket ACL is managed by the parent directory on Windows")
 	}
 	f := newAutoFixture(t)
-	path := t.TempDir() + "/broker.sock"
+	path := filepath.Join(testutil.ShortTempDir(t), "broker.sock")
 	server, err := Listen(path, f.b)
 	if err != nil {
 		t.Fatal(err)

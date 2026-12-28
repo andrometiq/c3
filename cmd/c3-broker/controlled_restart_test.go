@@ -18,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func TestControlledRestartOldBrokerIsNotSignalled(t *testing.T) {
@@ -407,7 +408,9 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 	t.Cleanup(func() { controlledRestartSocketWait = wait })
 
 	t.Run("stale socket with free singleton lock counts as no broker", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		runDir := testutil.ShortTempDir(t)
+		t.Setenv("XDG_RUNTIME_DIR", runDir)
+		t.Setenv("LOCALAPPDATA", runDir)
 		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)
@@ -436,7 +439,9 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 	})
 
 	t.Run("stale socket with held singleton lock refuses restart", func(t *testing.T) {
-		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		runDir := testutil.ShortTempDir(t)
+		t.Setenv("XDG_RUNTIME_DIR", runDir)
+		t.Setenv("LOCALAPPDATA", runDir)
 		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)
@@ -495,7 +500,7 @@ func TestStopBrokerForControlledRestart_StaleSocketAndSingletonLock(t *testing.T
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 			t.Skip("unix socket permissions required")
 		}
-		t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+		t.Setenv("XDG_RUNTIME_DIR", testutil.ShortTempDir(t))
 		sockPath, err := c3dir.SocketPath()
 		if err != nil {
 			t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 // fakeBroker serves one scripted hook connection per accept: it records the
@@ -25,7 +26,7 @@ type fakeBroker struct {
 
 func newFakeBroker(t *testing.T, script func(conn *ipc.Conn, raw net.Conn)) *fakeBroker {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "c3.sock")
+	path := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -370,7 +371,7 @@ func TestHooksRefuseAnUnverifiedPeer(t *testing.T) {
 // A broker that predates hook_hello answers "expected hello first" and closes.
 // The hook sends nothing after its first frame and prints nothing.
 func TestHooksAgainstABrokerThatOnlyKnowsHello(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "c3.sock")
+	path := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)

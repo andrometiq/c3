@@ -20,13 +20,19 @@ func TestFormatAttached_OKWithTopic(t *testing.T) {
 			t.Errorf("FormatAttached(ok+topic) missing %q in %q", w, got)
 		}
 	}
-	if strings.Contains(got, "already attached") {
-		t.Errorf("fresh attach must not say already attached: %q", got)
+	if strings.Contains(got, "already attached") || strings.Contains(got, "To switch") {
+		t.Errorf("fresh attach must not say already attached or switch hint: %q", got)
 	}
 	already := *msg
 	already.AlreadyAttached = true
-	if got := FormatAttached(&already); !strings.HasPrefix(got, `already attached to "my-feature"`) {
-		t.Errorf("FormatAttached(already) = %q, want prefix %q", got, `already attached to "my-feature"`)
+	gotAlready := FormatAttached(&already)
+	if !strings.HasPrefix(gotAlready, `already attached to "my-feature"`) {
+		t.Errorf("FormatAttached(already) = %q, want prefix %q", gotAlready, `already attached to "my-feature"`)
+	}
+	for _, w := range []string{"To switch", `attach(name="<name>")`, "topics"} {
+		if !strings.Contains(gotAlready, w) {
+			t.Errorf("FormatAttached(already) missing switch guidance %q in %q", w, gotAlready)
+		}
 	}
 }
 

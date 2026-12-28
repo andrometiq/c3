@@ -18,6 +18,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore/adaptertest"
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func TestIsLoopbackAddress(t *testing.T) {
@@ -228,7 +229,7 @@ func TestDeliverPushRequest_AcksWhatIsShownAfterAFailure(t *testing.T) {
 }
 
 func TestPushControlServer_RegisterRoundTrip(t *testing.T) {
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +329,7 @@ func TestExecAgentAPISendMessage_TokenOnlyInEnvAndDetectsRPCError(t *testing.T) 
 func TestPreInvocationHook_PopsUserMessageAndSkipsSubagent(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +499,7 @@ func TestPreInvocationHook_TimeoutFallsBackToDirectAgentAPI(t *testing.T) {
 	// agy 1.5.x ScrubInternalFields and drops the entire injectSteps array).
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -679,7 +680,7 @@ func TestPreInvocationHook_AutoArmsLivePushWhenEnvPresent(t *testing.T) {
 
 	// End-to-end through runPreInvocationHook over unix socket: arms live push
 	// from env and suppresses registerNudgeText with empty {} output.
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +761,7 @@ func TestDeliverTextWithHook_FallbackFailureCleansUpUIDisplayQueue(t *testing.T)
 }
 
 func TestPushControl_StatusAndStartupRaceWarning(t *testing.T) {
-	sockDir := t.TempDir()
+	sockDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sockDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

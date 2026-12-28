@@ -611,7 +611,8 @@ func TestWelcomeText_HomeShortened(t *testing.T) {
 	}
 	stub := &Stub{CLI: "claude", CWD: filepath.Join(home, "projects", "app")}
 	got := welcomeText(stub, "c3", "")
-	if !strings.Contains(got, "~/projects/app") {
+	want := filepath.Join("~", "projects", "app")
+	if !strings.Contains(got, want) {
 		t.Errorf("welcomeText should home-shorten cwd, got %q", got)
 	}
 	if strings.Contains(got, home) {

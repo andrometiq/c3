@@ -22,6 +22,7 @@ import (
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/queue"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func runAgyResumeIO(args []string, stdout, stderr io.Writer, runner agyExecFn) error {
@@ -596,7 +597,7 @@ func TestWaitForAgyMCPReady_StatusTransitions(t *testing.T) {
 
 	startFakePushSock := func(t *testing.T, replyFn func(call int) string) string {
 		t.Helper()
-		dir := t.TempDir()
+		dir := testutil.ShortTempDir(t)
 		if err := os.Chmod(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -660,7 +661,7 @@ func TestWaitForAgyMCPReady_StatusTransitions(t *testing.T) {
 	// 3b. Legacy Linux adapter that immediately writes "unauthorized peer" and
 	// closes before reading (triggering EPIPE on client Write) still yields LegacyReady.
 	if runtime.GOOS == "linux" {
-		legacyDir := t.TempDir()
+		legacyDir := testutil.ShortTempDir(t)
 		if err := os.Chmod(legacyDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -687,7 +688,7 @@ func TestWaitForAgyMCPReady_StatusTransitions(t *testing.T) {
 	}
 
 	// 4. Symlinked or group-writable socket directory is rejected by probeAgyMCPStatus.
-	sharedDir := t.TempDir()
+	sharedDir := testutil.ShortTempDir(t)
 	if err := os.Chmod(sharedDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

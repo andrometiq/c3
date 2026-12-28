@@ -440,8 +440,9 @@ func TestDocsQuoteTheRealNotices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", doc.path, err)
 		}
+		text := strings.ReplaceAll(string(body), "\r\n", "\n")
 		for _, q := range doc.quotes {
-			if !strings.Contains(string(body), q) {
+			if !strings.Contains(text, q) {
 				t.Fatalf("%s no longer contains the notice C3 actually sends, so the docs promise users something the broker does not say. Missing:\n%s", doc.path, q)
 			}
 		}

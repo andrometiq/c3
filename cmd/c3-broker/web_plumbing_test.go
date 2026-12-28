@@ -19,6 +19,7 @@ import (
 	webchannel "github.com/Andrometiq/c3/internal/channel/web"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 type registrationChannel struct {
@@ -283,7 +284,9 @@ func TestRunStatusPrintsWebListener(t *testing.T) {
 }
 
 func TestRunWebLinkUsesDaemonWritePath(t *testing.T) {
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	runDir := testutil.ShortTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", runDir)
+	t.Setenv("LOCALAPPDATA", runDir)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	b := newRegistrationBroker(t, registrationMappings(nil))

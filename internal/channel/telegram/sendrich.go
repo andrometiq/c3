@@ -95,7 +95,7 @@ func (c *Channel) sendRich(args c3types.ReplyArgs) (int64, error) {
 func (c *Channel) editRich(ctx context.Context, args c3types.EditArgs) error {
 	params := buildRichParams(args.ChatID, toRichMarkdown(args.Text), nil, nil)
 	params["message_id"] = args.MessageID
-	if len(args.Buttons) > 0 {
+	if args.Buttons != nil {
 		markup, err := buildInlineKeyboard(args.Buttons)
 		if err != nil {
 			return err
