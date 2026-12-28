@@ -155,7 +155,8 @@ type workPage struct {
 	steps  []c3types.Step
 	isFull bool // the next message has the rest
 
-	minutes int // since the turn began, or the oldest step that goes on after it
+	minutes int    // since the turn began, or the oldest step that goes on after it
+	model   string // what runs the turn, if known
 }
 
 // page has all that isn't told yet. What it has no room for goes to the next message, but not if that would mostly say again
@@ -196,6 +197,9 @@ func (l *workTurn) page(now time.Time) (p workPage) {
 		p.steps = append(p.steps, step)
 	}
 	p.minutes = int(now.Sub(began).Minutes())
+	if !l.isOver {
+		p.model = l.work.Model
+	}
 	return p
 }
 
@@ -297,7 +301,7 @@ func (l *workList) goOn(isCut bool, newest int64, now time.Time) *workPage {
 		page.steps = slices.DeleteFunc(page.steps, func(step c3types.Step) bool {
 			return !slices.ContainsFunc(l.shown.steps, func(shown c3types.Step) bool { return shown.ID == step.ID })
 		})
-	case page.minutes == l.shown.minutes && slices.Equal(page.lines, l.shown.lines), now.Sub(l.drawn) < workGap:
+	case page.minutes == l.shown.minutes && page.model == l.shown.model && slices.Equal(page.lines, l.shown.lines), now.Sub(l.drawn) < workGap:
 		return nil
 	}
 	return &page
@@ -378,7 +382,7 @@ func (b *Broker) show(chat RouteKey, list *workList, drawing *workPage, now time
 		if drawing.end {
 			return shower.RemoveWork(chat.ChatID, message)
 		}
-		id, err = shower.ShowWork(chat.ChatID, topicPointer(chat), message, withoutKeys(drawing.lines), drawing.minutes)
+		id, err = shower.ShowWork(chat.ChatID, topicPointer(chat), message, withoutKeys(drawing.lines), drawing.minutes, drawing.model)
 		return err
 	})
 	l.note(list, drawing, id, err, now)

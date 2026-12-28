@@ -1342,7 +1342,7 @@ func (c *sleepChannel) SendReadbackWithHeld(args c3types.ReadbackArgs, held int)
 	return c.nextID, nil
 }
 
-func (c *sleepChannel) ShowWork(int64, *int64, int64, []channel.WorkLine, int) (int64, error) {
+func (c *sleepChannel) ShowWork(int64, *int64, int64, []channel.WorkLine, int, string) (int64, error) {
 	return 0, nil
 }
 

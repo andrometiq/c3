@@ -51,8 +51,9 @@ type threadState struct {
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 
-	Access *access `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
-	Strict string  `json:",omitempty"` // the mode at the owner's tap on the page, until C3 sees the thread without full access and without a yes
+	Access       *access    `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
+	Strict       string     `json:",omitempty"` // the mode at the owner's tap on the page, until C3 sees the thread without full access and without a yes
+	PendingModel *modelPick `json:",omitempty"` // an agent change waiting for a turn or background work to end
 
 	Chats  []*chatState // what it holds, by the broker's word (syncChats): Telegram, web, boards by number; often none
 	Output string       // the route of the one that all answers go to; empty: each goes to the chat that asked
@@ -246,6 +247,14 @@ func (s *threadState) chatAt(route string) *chatState {
 
 // has says whether the thread still has a chat. One that was lost and taken back is another one.
 func (s *threadState) has(chat *chatState) bool { return slices.Contains(s.Chats, chat) }
+
+// modelPick is an agent change chosen while a turn or background work kept T3 from taking it.
+type modelPick struct {
+	Target t3.Model // instanceId and model slug; options are settled at the switch
+	From   t3.Model // instanceId and model slug when picked, to spot a change in T3 meanwhile
+	Done   string   // "<model> (<agent>)", as chooseModel says it
+	Chat   string   // route of the chat that picked it
+}
 
 // handover is one message to T3, made of one or more of the chat's.
 type handover struct {

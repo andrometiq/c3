@@ -56,10 +56,11 @@ type runner struct {
 	working   sync.WaitGroup
 	importing sync.Mutex // one terminal session at a time, or a second tap would make a second thread of it
 
-	mu      sync.Mutex
-	members map[string]*member
-	drivers map[string]string // the kind of each of T3's agents, by its instance
-	trouble func(*member)     // tells a chat what is wrong with T3 as a whole; nil: nothing
+	mu             sync.Mutex
+	members        map[string]*member
+	drivers        map[string]string // the kind of each of T3's agents, by its instance
+	knownProviders []provider        // T3's agents as last seen from server.getConfig
+	trouble        func(*member)     // tells a chat what is wrong with T3 as a whole; nil: nothing
 }
 
 func newRunner(ctx context.Context, server server, store *store) *runner {
@@ -566,6 +567,9 @@ func (m *member) forget(chat *chatState) {
 	if m.Output == chat.Route {
 		m.Output = ""
 	}
+	if m.PendingModel != nil && m.PendingModel.Chat == chat.Route {
+		m.PendingModel = nil
+	}
 	clear(chat.tapped)
 	if chat.isTelegram() { // only there are cards for approvals
 		m.overtaking = ""
@@ -757,7 +761,7 @@ func (m *member) deliver() {
 		m.hold(err)
 		m.restUnlessNews(before, pause)
 		longest := 10 * m.delay
-		if errors.Is(err, errFull) || errors.As(err, new(*t3.CallError)) { // T3 writes down each refusal
+		if errors.Is(err, errFull) || errors.Is(err, errModelWait) || errors.As(err, new(*t3.CallError)) { // T3 writes down each refusal
 			longest *= 6
 		}
 		pause = min(2*pause, longest)
@@ -797,9 +801,15 @@ func (m *member) deliverNext() (isWaiting bool, err error) {
 		m.wokeAt(since)
 		m.asked.Add(1)
 	}
+	var modelWait error
+	if isKnown && isClaimed {
+		modelWait = m.tryPendingModel(m.ctx)
+	}
 	isBehind := m.isBehind()
 	switch {
-	case !isPushed && !isBehind, !isKnown && blocked == nil, !isClaimed: // the broker's answer brings a look at what waited before
+	case !isPushed && !isBehind:
+		return modelWait != nil, modelWait
+	case !isKnown && blocked == nil, !isClaimed: // the broker's answer brings a look at what waited before
 		return false, nil
 	case !isKnown:
 		return true, blocked
@@ -917,7 +927,11 @@ func (m *member) situation() (now string) {
 		for _, chat := range m.Chats {
 			stops = append(stops, chat.StoppedAt)
 		}
-		now = fmt.Sprint(len(m.pushed), len(m.wakes), stops, m.isCurrent, blocked, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread)
+		var pending t3.Model
+		if m.PendingModel != nil {
+			pending = m.PendingModel.Target
+		}
+		now = fmt.Sprint(len(m.pushed), len(m.wakes), m.isBehind(), stops, m.isCurrent, blocked, run.ID, run.Status, slices.Sorted(slices.Values(m.taskRuns(0))), m.view.thread, pending)
 	})
 	return now
 }
@@ -1022,7 +1036,7 @@ func (m *member) hold(err error) {
 		}
 		for _, chat := range chats {
 			switch {
-			case errors.Is(err, errElsewhere), errors.Is(err, errHeld): // the broker still has it
+			case errors.Is(err, errElsewhere), errors.Is(err, errHeld), errors.Is(err, errModelWait): // the broker still has it, or the pick tells for itself
 			case m.view.thread.DeletedAt != "": // said already
 			case errors.Is(err, errFull):
 				m.tell(chat, about, "full access", m.whyFull()+" Your message goes in when it is done.")
@@ -1061,7 +1075,11 @@ func (m *member) speak() {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
-			_ = m.change(func() { m.tick(time.Now()) })
+			var wakes bool
+			_ = m.change(func() { m.tick(time.Now()); wakes = m.canSwitchPending() })
+			if wakes {
+				wake(m.hasWork)
+			}
 			if m.noteAway(); m.isIdle() && m.disconnect(false) {
 				return
 			}

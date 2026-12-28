@@ -42,6 +42,7 @@ type (
 	Run struct {
 		ID, Status, UserMessageID, ProviderThreadID               string
 		Ordinal                                                   int64
+		ModelSelection                                            Model
 		RestartContinuationOfRunID, UsageLimitContinuationOfRunID string
 		RequestedAt, StartedAt, CompletedAt                       string // however it ended
 

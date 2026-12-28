@@ -50,7 +50,11 @@ func (m *member) tellWork() {
 	defer m.telling.Unlock()
 	maps.DeleteFunc(m.tales, func(chat string, _ tale) bool { _, isHeld := places[chat]; return !isHeld })
 	var news []tale
+	m.runner.mu.Lock()
+	providers := m.runner.knownProviders
+	m.runner.mu.Unlock()
 	m.locked(func() {
+		m.conversation.knownProviders = providers
 		current := m.shownRun()
 		for _, chat := range m.Chats {
 			if _, isHeld := places[chat.Route]; isHeld {
@@ -112,7 +116,7 @@ func (c *conversation) workFor(chat *chatState, id string) (work c3types.Work) {
 		runs = append(runs, before)
 	}
 	first := runs[len(runs)-1]
-	work = c3types.Work{Chat: chat.Route, Turn: first, Began: at(c.runs[first].StartedAt), State: c3types.WorkRunning, Steps: c.stepsOf(runs)}
+	work = c3types.Work{Chat: chat.Route, Turn: first, Began: at(c.runs[first].StartedAt), State: c3types.WorkRunning, Model: modelLabel(c.knownProviders, c.runs[id].ModelSelection), Steps: c.stepsOf(runs)}
 	if _, isAwaited := c.Open[id]; !isOver(c.runs[id]) || c.runs[id].Status == "cancelled" && isAwaited { // T3 can go on with it after a restart
 		return work
 	}
@@ -240,6 +244,24 @@ func stepOf(item t3.TurnItem) (step c3types.Step, isStep bool) {
 		step.Words, step.Object = words, ""
 	}
 	return step, step.Words != "" || step.Kind != c3types.StepTool
+}
+
+// modelLabel names the model of a run, with its agent in brackets when another ready agent of the same driver exists.
+// Where T3's agent list doesn't name it, it returns "" rather than an id.
+func modelLabel(providers []provider, sel t3.Model) string {
+	at := slices.IndexFunc(providers, func(p provider) bool { return sel.InstanceID != "" && p.InstanceID == sel.InstanceID })
+	if at < 0 || sel.Model == "" {
+		return ""
+	}
+	p := providers[at]
+	mAt := slices.IndexFunc(p.Models, func(mod model) bool { return mod.Slug == sel.Model && mod.Name != "" })
+	if mAt < 0 {
+		return ""
+	}
+	if p.Driver != "" && p.DisplayName != "" && slices.ContainsFunc(providers, func(o provider) bool { return o.InstanceID != p.InstanceID && o.Driver == p.Driver && o.isReady() }) {
+		return p.Models[mAt].Name + " (" + p.DisplayName + ")"
+	}
+	return p.Models[mAt].Name
 }
 
 // oneLine cuts what is longer than most, unless that is 0.

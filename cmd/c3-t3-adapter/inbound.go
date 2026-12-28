@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -655,6 +656,14 @@ func backToDefault(lost []string) string {
 func (r *runner) providers(ctx context.Context) ([]provider, error) {
 	var config struct{ Providers []provider }
 	err := r.server.Call(ctx, "server.getConfig", map[string]any{}, &config)
+	if err == nil {
+		r.mu.Lock()
+		r.knownProviders = config.Providers
+		for _, p := range config.Providers {
+			r.drivers[p.InstanceID] = p.Driver
+		}
+		r.mu.Unlock()
+	}
 	return config.Providers, err
 }
 
@@ -839,7 +848,102 @@ func (m *member) chooseModelWith(ctx context.Context, chat *chatState, wanted st
 		m.change(func() { m.say(chat, "This thread changed its agent meanwhile, so its model stays. Send /model again.") })
 		return
 	}
-	target := t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}
+	_ = m.applyModel(ctx, chat, t3.Model{InstanceID: chosen.InstanceID, Model: slugs[name]}, done, providers, false)
+}
+
+// deferKind says why T3 temporarily refused another agent: "bg" for background work, "turn" for an active turn, or "".
+func deferKind(err error, isBusy bool) string {
+	if errors.Is(err, errFull) {
+		return "turn"
+	}
+	var refused *t3.CallError
+	if !errors.As(err, &refused) || refused.LacksRight {
+		return ""
+	}
+	words := strings.FieldsFunc(strings.ToLower(refused.Reason), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	switch {
+	case slices.ContainsFunc([]string{"background", "subagent", "subagents"}, func(w string) bool { return slices.Contains(words, w) }):
+		return "bg"
+	case isBusy, slices.Contains(words, "active") && slices.Contains(words, "turn"):
+		return "turn"
+	}
+	return ""
+}
+
+// savePending remembers an agent pick and tells the chat once. The caller holds the store's lock.
+func (c *conversation) savePending(chat *chatState, target, from t3.Model, done, kind string, isRetry bool) {
+	if !c.takesFrom(chat) {
+		return
+	}
+	if prev := c.PendingModel; prev != nil && prev.Chat != chat.Route {
+		if old := c.chatAt(prev.Chat); old != nil {
+			c.untell(old, "model")
+		}
+	}
+	c.PendingModel, c.isChanged = &modelPick{t3.Model{InstanceID: target.InstanceID, Model: target.Model}, t3.Model{InstanceID: from.InstanceID, Model: from.Model}, done, chat.Route}, true
+	if !isRetry {
+		c.untell(chat, "model")
+	}
+	text := done + " takes over when this turn ends."
+	if kind == "bg" {
+		text = done + " takes over once the background work ends. /stop ends it."
+	}
+	c.tell(chat, "model", kind+":"+done, text)
+}
+
+// applyModel sets the thread's model or agent, now or once T3 allows it. Both /model and a remembered pick go through
+// here, with m.handing held.
+func (m *member) applyModel(ctx context.Context, chat *chatState, target t3.Model, done string, providers []provider, isRetry bool) error {
+	if !m.hasStill(chat) {
+		if isRetry {
+			_ = m.change(func() { m.dropPending("") })
+		}
+		return nil
+	}
+	var last t3.Model
+	var isOther, deferred bool
+	_ = m.change(func() {
+		last = m.view.thread.ModelSelection
+		if isOther = target.InstanceID != last.InstanceID; isOther && !m.canSwitch() && m.isCurrent {
+			if deferred = true; !isRetry {
+				m.savePending(chat, target, last, done, "turn", false)
+			}
+		}
+	})
+	if deferred {
+		return nil
+	}
+	if isRetry && !isOther && last.Model == target.Model { // T3 did it, and its answer got lost
+		var isUntold bool
+		_ = m.change(func() {
+			if m.PendingModel != nil {
+				m.leaveAgent()
+				m.dropPending("This thread now uses " + done + ".")
+				isUntold = m.Access != nil && m.Access.IsUntold
+			}
+		})
+		if isUntold {
+			_, _, _ = m.settleAccess(ctx, nil, false)
+		}
+		return nil
+	}
+	if providers == nil {
+		var err error
+		if providers, err = m.providers(ctx); err != nil {
+			if isRetry && !errors.Is(err, t3.ErrDown) {
+				_ = m.change(func() { m.tell(chat, "model", "config:"+done, "T3 didn't say which models it has, so "+done+" waits.") })
+			}
+			return errModelWait
+		}
+	}
+	var chosen provider
+	if at := slices.IndexFunc(providers, func(p provider) bool { return p.InstanceID == target.InstanceID }); at >= 0 {
+		chosen = providers[at]
+	}
+	if isRetry && (!chosen.isReady() || !slices.ContainsFunc(chosen.Models, func(mod model) bool { return mod.Slug == target.Model && !mod.IsLegacy })) {
+		_ = m.change(func() { m.dropPending(done + " isn't ready in T3 any more, so this thread keeps its agent.") })
+		return nil
+	}
 	var lost []string
 	if target.InstanceID == last.InstanceID && target.Model == last.Model {
 		target.Options = last.Options
@@ -848,13 +952,40 @@ func (m *member) chooseModelWith(ctx context.Context, chat *chatState, wanted st
 		mayGo := func(s setting) bool { return target.InstanceID == last.InstanceID && isSafe(s) }
 		target.Options, lost = fitting(providers, last, target, mayGo) // T3 replaces the whole choice
 	}
-	isReady, isLowered := true, false
+	isLowered := false
+	var lowerErr error
 	m.settling.Lock() // or a mode for the former agent comes in between
-	if target.InstanceID != last.InstanceID {
-		isReady, isLowered = m.lowerFor(ctx, chat, chosen.Driver)
+	if isOther {
+		isLowered, lowerErr = m.lowerForAgent(ctx, chosen.Driver)
+	}
+	if lowerErr != nil {
+		m.settling.Unlock()
+		var isBusy bool
+		m.locked(func() { isBusy = m.hasOpenRun() })
+		if kind := deferKind(lowerErr, isBusy); kind != "" {
+			_ = m.change(func() { m.savePending(chat, target, last, done, kind, isRetry) })
+			return errModelWait
+		}
+		var refused *t3.CallError
+		if errors.As(lowerErr, &refused) {
+			_ = m.change(func() {
+				if isRetry {
+					m.dropPending("")
+				}
+				m.say(chat, "T3 refused the model: "+refused.Reason)
+			})
+			return nil
+		}
+		if !isRetry {
+			_ = m.change(func() {
+				m.say(chat, "T3 can't be reached, so this thread keeps its agent. Look there which mode it has.")
+			})
+			return nil
+		}
+		return errModelWait
 	}
 	line := "This thread now uses " + done + "."
-	if isReady && target.InstanceID != last.InstanceID {
+	if isOther {
 		var isPrivate bool
 		m.locked(func() {
 			isPrivate = !m.IsFresh && m.Fresh == "" && !slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests)
@@ -863,14 +994,34 @@ func (m *member) chooseModelWith(ctx context.Context, chat *chatState, wanted st
 			line = "This thread now uses " + done + ", and it gets the earlier conversation as a file to read."
 		}
 	}
-	isDone := isReady && m.useModel(ctx, chat, target, "model", strings.TrimSpace(line+" "+backToDefault(lost)))
+	isDone, wait := m.setModel(ctx, chat, target, last, done, "model", strings.TrimSpace(line+" "+backToDefault(lost)), isRetry)
 	m.settling.Unlock()
 	switch {
 	case isLowered && isDone:
 		_, _, _ = m.settleAccess(ctx, nil, false) // says so, with the button; else the next message does
 	case isLowered:
-		m.change(func() { m.say(chat, "C3 had set this thread to Supervised for that agent, and it still is.") })
+		_ = m.change(func() { m.say(chat, "C3 had set this thread to Supervised for that agent, and it still is.") })
 	}
+	return wait
+}
+
+// tryPendingModel carries out a remembered agent pick if T3 can take it now. The caller holds m.handing.
+func (m *member) tryPendingModel(ctx context.Context) error {
+	var pick modelPick
+	var chat *chatState
+	m.locked(func() {
+		if m.canSwitchPending() {
+			pick, chat = *m.PendingModel, m.chatAt(m.PendingModel.Chat)
+		}
+	})
+	if pick.Target.InstanceID == "" {
+		return nil
+	}
+	if chat == nil {
+		_ = m.change(func() { m.dropPending("") })
+		return nil
+	}
+	return m.applyModel(ctx, chat, pick.Target, pick.Done, nil, true)
 }
 
 // chooseSetting sets the thread's effort (/effort) or one of its model's other switches (/options).
@@ -1055,27 +1206,72 @@ func (m *member) setWebWith(ctx context.Context, chat *chatState, wanted string,
 
 // useModel has T3 take a choice, and says whether it did. what is the part of it that is new.
 func (m *member) useModel(ctx context.Context, chat *chatState, target t3.Model, what, done string) bool {
+	ok, _ := m.setModel(ctx, chat, target, target, "", what, done, false)
+	return ok
+}
+
+func (m *member) setModel(ctx context.Context, chat *chatState, target, from t3.Model, label, what, done string, isRetry bool) (bool, error) {
+	cleared := false
+	m.locked(func() { m.isSwitching = true })
+	defer func() {
+		if !cleared {
+			m.locked(func() { m.isSwitching = false })
+		}
+	}()
 	err := m.give(ctx, map[string]any{"type": "thread.model-selection.set", "commandId": "c3:cmd:" + rand.Text(), "threadId": m.id,
 		"modelSelection": target})
 	var refused *t3.CallError
-	m.change(func() {
-		isOther := target.InstanceID != m.view.thread.ModelSelection.InstanceID
+	var wait error
+	_ = m.change(func() {
+		m.isSwitching, cleared = false, true
+		isOther := target.InstanceID != from.InstanceID
 		switch {
-		case errors.As(err, &refused) && isOther && isAtWork(m.runs[m.currentRun()]):
-			m.say(chat, "T3 refused: "+refused.Reason+" It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+		case err == nil:
+			dropped := ""
+			if !isOther && what == "model" && m.PendingModel != nil {
+				dropped = m.PendingModel.Done
+				m.dropPending("")
+			} else if isOther {
+				m.dropPending("")
+			}
+			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
+			if dropped != "" {
+				done = strings.TrimSpace(done + " The switch to " + dropped + " is off.")
+			}
+			m.say(chat, done)
+		case errors.As(err, &refused) && isOther:
+			if kind := deferKind(err, m.hasOpenRun()); kind != "" {
+				m.savePending(chat, target, from, label, kind, isRetry)
+				m.checkPending()
+				if m.PendingModel != nil {
+					wait = errModelWait
+				}
+				return
+			}
+			if isRetry {
+				m.dropPending("")
+			}
+			m.say(chat, "T3 refused the "+what+": "+refused.Reason)
 		case refused != nil:
 			m.say(chat, "T3 refused the "+what+": "+refused.Reason)
-		case err != nil:
-			m.say(chat, "T3 can't be reached; look there whether the "+what+" changed.")
+		case isRetry && (errors.Is(err, t3.ErrDown) || errors.Is(err, t3.ErrLost)):
+			m.checkPending()
+			if m.PendingModel != nil {
+				wait = errModelWait
+			}
+			return
 		default:
-			m.view.thread.ModelSelection = target // T3's own word on it can come after the next message
-			m.say(chat, done)
+			if isRetry {
+				m.dropPending("")
+			}
+			m.say(chat, "T3 can't be reached; look there whether the "+what+" changed.")
 		}
+		m.checkPending()
 		if isOther && refused == nil { // without an answer T3 may have done it
 			m.leaveAgent()
 		}
 	})
-	return err == nil
+	return err == nil, wait
 }
 
 var (
@@ -1085,10 +1281,12 @@ var (
 	errFull      = errors.New("the thread has full access and T3 doesn't take it away now")
 	errOldBroker = errors.New("the broker's queue: it is from an older C3; restart it")
 	errHeld      = errors.New("the chat stopped the thread, and hasn't written since")
+	errModelWait = errors.New("waiting to switch the agent")
 )
 
 // dispatch sends messages to the agent: raw as it is, or else each in a block of its own.
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
+	switchWait := m.tryPendingModel(ctx) != nil
 	thread := m.known()
 	var isFresh, needsSheet, hasQuestion, hasGuests, hasBegunAnew bool
 	var notice string
@@ -1221,7 +1419,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	// Before T3 has it: the turn at work can end while T3 takes this in.
 	var isElsewhere, isOther bool
 	if err := m.change(func() {
-		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent
+		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent || !switchWait && m.canSwitchPending()
 		if isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
@@ -1363,15 +1561,11 @@ func (r *runner) driver(ctx context.Context, instance string) (string, error) {
 	if isKnown {
 		return kind, nil
 	}
-	providers, err := r.providers(ctx)
-	if err != nil {
+	if _, err := r.providers(ctx); err != nil {
 		return "", err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, p := range providers {
-		r.drivers[p.InstanceID] = p.Driver
-	}
 	if kind, isKnown = r.drivers[instance]; !isKnown {
 		return unlisted, nil
 	}

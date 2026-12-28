@@ -279,9 +279,9 @@ func wireGoldens() []wireGolden {
 		},
 		{
 			name:      "Work",
-			value:     Work{Chat: "telegram/-1001/7", Turn: "t", State: WorkRunning, Began: time.Unix(1, 0).UTC(), Steps: []Step{{ID: "s"}}},
-			keys:      []string{"Chat", "Turn", "State", "Began", "Steps"},
-			omitEmpty: []string{"Steps"},
+			value:     Work{Chat: "telegram/-1001/7", Turn: "t", State: WorkRunning, Began: time.Unix(1, 0).UTC(), Model: "m", Steps: []Step{{ID: "s"}}},
+			keys:      []string{"Chat", "Turn", "State", "Began", "Model", "Steps"},
+			omitEmpty: []string{"Model", "Steps"},
 		},
 		{
 			name:      "Step",

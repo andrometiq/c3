@@ -248,30 +248,37 @@ func (c *conversation) isChangedInT3(mode string) bool {
 	return mode != a.Mode && (a.Stage == accessKept || mode != a.Low && !(a.IsUntold && !a.IsShown && mode == "auto"))
 }
 
-// lowerFor makes a thread ready for another agent, and says whether it is, and whether that took another mode. One on
-// Auto could do anything with an agent that asks nothing there, and C3 gives that to no thread by itself, not even where
-// the owner lets threads keep it. settleAccess tells the chat. The caller holds settling until T3 has the agent too.
-func (m *member) lowerFor(ctx context.Context, chat *chatState, driver string) (isReady, isLowered bool) {
-	low := lowFor(driver)
-	var mode string
-	var isBusy bool
-	var err error
+// lowerForAgent lowers a thread's mode for another agent that asks nothing on Auto. The caller holds settling until T3
+// has the agent too.
+func (m *member) lowerForAgent(ctx context.Context, driver string) (isLowered bool, err error) {
+	low, mode, isBusy := lowFor(driver), "", false
 	m.locked(func() {
 		if mode, isBusy = m.view.thread.RuntimeMode, m.latest(isAtWork) != ""; !m.isCurrent {
 			err = t3.ErrDown // somebody can have changed the mode
 		}
 	})
-	if low == "auto" || err == nil && mode != "auto" {
-		return true, false
+	switch {
+	case low == "auto" || err == nil && mode != "auto":
+		return false, nil
+	case err != nil:
+		return false, err
+	case isBusy: // else T3 may take the mode alone
+		return false, errFull
 	}
-	if err == nil && !isBusy { // else T3 may take the mode alone
-		err = m.lower(ctx, mode, low)
-	}
-	if err == nil && !isBusy {
-		return true, true
+	err = m.lower(ctx, mode, low)
+	return err == nil, err
+}
+
+// lowerFor makes a thread ready for another agent, and says whether it is, and whether that took another mode. One on
+// Auto could do anything with an agent that asks nothing there, and C3 gives that to no thread by itself, not even where
+// the owner lets threads keep it. settleAccess tells the chat. The caller holds settling until T3 has the agent too.
+func (m *member) lowerFor(ctx context.Context, chat *chatState, driver string) (isReady, isLowered bool) {
+	isLowered, err := m.lowerForAgent(ctx, driver)
+	if err == nil {
+		return true, isLowered
 	}
 	_ = m.change(func() {
-		if err == nil || isRefusal(err) {
+		if errors.Is(err, errFull) || isRefusal(err) {
 			m.say(chat, "T3 changes the agent only between turns, so send /model again when this one is over, or /stop first.")
 		} else {
 			m.say(chat, "T3 can't be reached, so this thread keeps its agent. Look there which mode it has.")

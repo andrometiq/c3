@@ -68,7 +68,7 @@ func TestHowAListLooks(t *testing.T) {
 			} else {
 				wantID = 123
 			}
-			id, err := c.ShowWork(test.chat, &topic, message, workLines, 2)
+			id, err := c.ShowWork(test.chat, &topic, message, workLines, 2, "")
 			if err != nil || id != wantID || client.method != test.method || client.html() != want {
 				t.Errorf("%s: %d, %v\n%s\nwant\n%s", client.method, id, err, client.html(), want)
 			}
@@ -105,8 +105,29 @@ func TestRemovingAList(t *testing.T) {
 
 func TestAListBetweenTwoSteps(t *testing.T) {
 	const want = "<footer>a</footer><p>⏳ Thinking</p>" // and no minutes in the first one
-	if got := workText([]channel.WorkLine{{Kind: c3types.StepSaid, Status: c3types.StepCompleted, Text: "a"}}, 0, plainSign); got != want {
+	if got := workText([]channel.WorkLine{{Kind: c3types.StepSaid, Status: c3types.StepCompleted, Text: "a"}}, 0, "", plainSign); got != want {
 		t.Errorf("%s\nwant\n%s", got, want)
+	}
+}
+
+func TestAListShowsItsModel(t *testing.T) {
+	step := []channel.WorkLine{{Kind: c3types.StepRun, Status: c3types.StepRunning, Text: "Run"}}
+	for name, test := range map[string]struct {
+		minutes int
+		model   string
+		want    string
+	}{
+		"with minutes":  {3, "Claude Opus 5.6", "<p>⏳ Run</p><footer>3 min · Claude Opus 5.6</footer>"},
+		"first minute":  {0, "Claude Opus 5.6", "<p>⏳ Run</p><footer>Claude Opus 5.6</footer>"},
+		"with agent":    {2, "Gemini Neon (Antigravity-work)", "<p>⏳ Run</p><footer>2 min · Gemini Neon (Antigravity-work)</footer>"},
+		"escaped":       {1, "Model <A&B>", "<p>⏳ Run</p><footer>1 min · Model &lt;A&amp;B&gt;</footer>"},
+		"unknown model": {2, "", "<p>⏳ Run</p><footer>2 min</footer>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := workText(step, test.minutes, test.model, plainSign); got != test.want {
+				t.Errorf("%s\nwant\n%s", got, test.want)
+			}
+		})
 	}
 }
 
@@ -118,7 +139,7 @@ func TestAListLeavesRoomForMessages(t *testing.T) {
 			if isEnd {
 				err = c.RemoveWork(-100, 7)
 			} else {
-				_, err = c.ShowWork(-100, nil, 7, workLines, 2)
+				_, err = c.ShowWork(-100, nil, 7, workLines, 2, "")
 			}
 			if err == nil {
 				shown++
@@ -152,12 +173,12 @@ func TestAfterTooManyMessagesNoListComesForAWhile(t *testing.T) {
 	client.refuse = func(string) error {
 		return &gotgbot.TelegramError{Code: 429, Description: "Too Many Requests", ResponseParams: &gotgbot.ResponseParameters{RetryAfter: 60}}
 	}
-	if _, err := c.ShowWork(-200, nil, 7, workLines, 2); err == nil || errors.Is(err, channel.ErrRefused) || errors.Is(err, channel.ErrNotNow) {
+	if _, err := c.ShowWork(-200, nil, 7, workLines, 2, ""); err == nil || errors.Is(err, channel.ErrRefused) || errors.Is(err, channel.ErrNotNow) {
 		t.Errorf("too many: %v", err)
 	}
 	client.refuse, client.method = nil, ""
 	for _, chat := range []int64{-200, -100, 42} {
-		if _, err := c.ShowWork(chat, nil, 0, workLines, 2); !errors.Is(err, channel.ErrNotNow) || client.method != "" {
+		if _, err := c.ShowWork(chat, nil, 0, workLines, 2, ""); !errors.Is(err, channel.ErrNotNow) || client.method != "" {
 			t.Errorf("%d: it sent %q: %v", chat, client.method, err)
 		}
 	}
@@ -173,7 +194,7 @@ func TestAfterTooManyMessagesNoListComesForAWhile(t *testing.T) {
 		t.Errorf("no lists for %v", left)
 	}
 	c.rate.noListsTo = time.Now()
-	if _, err := c.ShowWork(-100, nil, 7, workLines, 2); err != nil {
+	if _, err := c.ShowWork(-100, nil, 7, workLines, 2, ""); err != nil {
 		t.Errorf("then: %v", err)
 	}
 }
@@ -207,7 +228,7 @@ func TestFiveListsInOneChatSlowNoAnswer(t *testing.T) {
 			if isEnd {
 				err = c.RemoveWork(42, 7)
 			} else {
-				_, err = c.ShowWork(42, &topic, 7, workLines, 2)
+				_, err = c.ShowWork(42, &topic, 7, workLines, 2, "")
 			}
 			if err != nil && !errors.Is(err, channel.ErrNotNow) {
 				t.Fatalf("topic %d, end=%v: %v", topic, isEnd, err)
@@ -244,7 +265,7 @@ func TestFiveThreadsInOneChatKeepTheirLists(t *testing.T) {
 					}
 					slowest = max(slowest, time.Since(begun))
 				} else if at%3 == 0 {
-					_, _ = c.ShowWork(42, &topic, 7, workLines, 2)
+					_, _ = c.ShowWork(42, &topic, 7, workLines, 2, "")
 				}
 			}
 		}
@@ -258,7 +279,7 @@ func TestAListWithoutTheMovingSign(t *testing.T) {
 	refused := &gotgbot.TelegramError{Code: 400, Description: "Bad Request"}
 	c, client := workChannel(t)
 	client.refuse = func(string) error { return refused } // for another reason
-	if _, err := c.ShowWork(-100, nil, 7, workLines, 2); !errors.Is(err, channel.ErrRefused) || c.hasNoMoving.Load() {
+	if _, err := c.ShowWork(-100, nil, 7, workLines, 2, ""); !errors.Is(err, channel.ErrRefused) || c.hasNoMoving.Load() {
 		t.Fatalf("a message that somebody deleted: %v, and none has the sign now: %v", err, c.hasNoMoving.Load())
 	}
 	client.refuse = func(html string) error {
@@ -267,7 +288,7 @@ func TestAListWithoutTheMovingSign(t *testing.T) {
 		}
 		return nil
 	}
-	if id, err := c.ShowWork(-100, nil, 0, workLines, 2); err != nil || id != 123 || !strings.Contains(client.html(), "<p>⏳ Run the tests") || !c.hasNoMoving.Load() {
+	if id, err := c.ShowWork(-100, nil, 0, workLines, 2, ""); err != nil || id != 123 || !strings.Contains(client.html(), "<p>⏳ Run the tests") || !c.hasNoMoving.Load() {
 		t.Errorf("%d, %v, %s", id, err, client.html())
 	}
 }
@@ -278,7 +299,7 @@ func TestALongListFits(t *testing.T) {
 	for range 30 { // all that the broker puts in one, in the letter that takes the most room
 		lines = append(lines, channel.WorkLine{Kind: c3types.StepRun, Status: c3types.StepRunning, Text: strings.Repeat(`"`, 120)})
 	}
-	if _, err := c.ShowWork(-100, nil, 0, lines, 2); err != nil || len(client.html()) > maxRichChars {
+	if _, err := c.ShowWork(-100, nil, 0, lines, 2, ""); err != nil || len(client.html()) > maxRichChars {
 		t.Errorf("%d characters, %v", len(client.html()), err)
 	}
 }
@@ -286,13 +307,13 @@ func TestALongListFits(t *testing.T) {
 func TestTheLastMessageOfAPlace(t *testing.T) {
 	c, client := workChannel(t)
 	topic, other := int64(5), int64(6)
-	if id, err := c.ShowWork(-100, &topic, 0, workLines, 2); err != nil || c.LastMessage(-100, &topic) != id {
+	if id, err := c.ShowWork(-100, &topic, 0, workLines, 2, ""); err != nil || c.LastMessage(-100, &topic) != id {
 		t.Errorf("its own is %d, the last %d, %v", id, c.LastMessage(-100, &topic), err)
 	}
 	client.refuse = func(string) error {
 		return &gotgbot.TelegramError{Code: 400, Description: "Bad Request: message is not modified"}
 	}
-	if id, err := c.ShowWork(-100, &topic, 123, workLines, 2); id != 123 || err != nil {
+	if id, err := c.ShowWork(-100, &topic, 123, workLines, 2, ""); id != 123 || err != nil {
 		t.Errorf("the same text again: %d, %v", id, err)
 	}
 	c.topics.record(-100, 200, &other)

@@ -107,8 +107,8 @@ type TranscribingShower interface {
 // over. It decides how the list looks and how often it changes; without it a chat shows typing. The broker decides what is on it.
 type WorkShower interface {
 	// ShowWork shows a new list (message 0) or replaces one, and always returns the number of a real message. minutes is for
-	// how long the agent has been at work.
-	ShowWork(chatID int64, topicID *int64, message int64, lines []WorkLine, minutes int) (int64, error)
+	// how long the agent has been at work, and model names what runs it, if known.
+	ShowWork(chatID int64, topicID *int64, message int64, lines []WorkLine, minutes int, model string) (int64, error)
 	// RemoveWork deletes a list's message. A message that is gone already counts as deleted (nil).
 	// On either call, ErrNotNow means the broker comes again; ErrRefused means the message is lost for good.
 	RemoveWork(chatID int64, message int64) error

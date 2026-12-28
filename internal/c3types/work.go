@@ -9,6 +9,7 @@ type Work struct {
 	Turn  string    `json:"Turn"`  // stays when the host goes on with a turn that was cut off
 	State string    `json:"State"` // WorkRunning, or how it ended
 	Began time.Time `json:"Began"`
+	Model string    `json:"Model,omitempty"` // what runs the turn, if known
 	Steps []Step    `json:"Steps,omitempty"` // all of them, in the order they came
 }
 

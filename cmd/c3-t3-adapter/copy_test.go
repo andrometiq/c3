@@ -426,10 +426,16 @@ func TestAnotherAgentGetsTheEarlierRecord(t *testing.T) {
 		if texts := waitForTexts(t, x.fakeT3, 1); !strings.Contains(texts[0], "an Antigravity session") || !strings.Contains(texts[0], copyPath) {
 			t.Errorf("Pi's first message: %q", texts[0])
 		}
+		x.fakeT3.answer("done")
 		x.chat.push(message(3, "next"))
 		if texts := waitForTexts(t, x.fakeT3, 2); strings.Contains(texts[1], noteLead) {
 			t.Errorf("Pi's second message still has the note: %q", texts[1])
 		}
+		x.fakeT3.answer("done")
+		eventually(t, "idle", func() (idle bool) {
+			x.members[agyThread].locked(func() { idle = x.members[agyThread].canSwitch() })
+			return idle
+		})
 
 		// Back to Antigravity: it has its own memory, so no hint and no note.
 		x.chat.set(func() { x.chat.taps = []string{otherAgent, "Antigravity", "Gemini"} })
@@ -603,6 +609,11 @@ func noEarlierRecordAfter(t *testing.T, words []string) {
 		m := x.members[agyThread]
 		m.locked(func() { done = !m.IsFresh && m.Fresh != "" })
 		return done
+	})
+	x.fakeT3.answer("done")
+	eventually(t, "idle", func() (idle bool) {
+		x.members[agyThread].locked(func() { idle = x.members[agyThread].canSwitch() })
+		return idle
 	})
 
 	x.chat.set(func() { x.chat.taps = []string{otherAgent, "Pi", "Kimi"} })

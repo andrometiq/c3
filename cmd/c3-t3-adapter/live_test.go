@@ -363,3 +363,65 @@ func TestAChatThatIsLetGoIsForgotten(t *testing.T) {
 	m.session.SetRouteState(nil, nil)
 	eventually(t, "nothing is kept of it", func() bool { return known() == 0 })
 }
+
+func TestWorkShowsTheRunsModel(t *testing.T) {
+	catalog := []provider{
+		{InstanceID: "claude", Driver: "claudeAgent", DisplayName: "Claude", Enabled: true, Status: "ready", Models: []model{{Slug: "opus", Name: "Claude Opus 5.6"}}},
+		{InstanceID: "agy1", Driver: "antigravity", DisplayName: "Antigravity", Enabled: true, Status: "ready", Models: []model{{Slug: "neon", Name: "Gemini Neon"}}},
+		{InstanceID: "agy2", Driver: "antigravity", DisplayName: "Antigravity-work", Enabled: true, Status: "ready", Models: []model{{Slug: "neon", Name: "Gemini Neon"}}},
+		{InstanceID: "codex1", Driver: "codex", DisplayName: "Codex", Enabled: true, Status: "ready", Models: []model{{Slug: "gpt", Name: "GPT 5"}}},
+		{InstanceID: "codex2", Driver: "codex", DisplayName: "Codex-2", Enabled: false, Status: "ready", Models: []model{{Slug: "gpt", Name: "GPT 5"}}},
+	}
+	for name, test := range map[string]struct {
+		sel  t3.Model
+		want string
+	}{
+		"sole ready agent of driver":     {t3.Model{InstanceID: "claude", Model: "opus"}, "Claude Opus 5.6"},
+		"two ready agents of driver":     {t3.Model{InstanceID: "agy2", Model: "neon"}, "Gemini Neon (Antigravity-work)"},
+		"second agent not ready":         {t3.Model{InstanceID: "codex1", Model: "gpt"}, "GPT 5"},
+		"unknown model slug shows empty": {t3.Model{InstanceID: "claude", Model: "mystery"}, ""},
+		"unknown instance shows empty":   {t3.Model{InstanceID: "gone", Model: "opus"}, ""},
+		"empty selection":                {t3.Model{}, ""},
+	} {
+		if got := modelLabel(catalog, test.sel); got != test.want {
+			t.Errorf("%s: got %q, want %q", name, got, test.want)
+		}
+	}
+
+	// Uses the run's own model selection, not the thread's present one.
+	c := connected()
+	c.knownProviders = catalog
+	play(t, c, made(
+		`thread.updated {"id":"thread:1","runtimeMode":"auto","modelSelection":{"instanceId":"agy1","model":"neon"}}`,
+		`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":"c3:msg:1","modelSelection":{"instanceId":"claude","model":"opus"}}`,
+	))
+	if got := workNow(c).Model; got != "Claude Opus 5.6" {
+		t.Errorf("work.Model = %q, want Claude Opus 5.6", got)
+	}
+
+	// End-to-end: cached providers populate Work.Model with no extra server.getConfig per work update.
+	server, chat := newFakeT3(), newFakeBroker(t)
+	chat.accepts = append(slices.Clone(chat.accepts), ipc.CapabilityWork)
+	server.set(func() {
+		server.providers = `{"instanceId":"claude","driver":"claudeAgent","displayName":"Claude","enabled":true,"status":"ready","models":[{"slug":"small","name":"Claude Opus 5.6"}]}`
+	})
+	startAdapter(t, server, t.TempDir())
+	chat.push(message(1, "hello"))
+	waitForTexts(t, server, 1)
+	id := server.last()["messageId"].(string)
+	server.tell(fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"modelSelection":{"instanceId":"claude","model":"small"}}`, id),
+		item("b", 1, "command_execution", "running", `,"input":"ls"`))
+	eventually(t, "work carries model", func() bool {
+		var found bool
+		chat.set(func() {
+			for _, raw := range chat.works {
+				var update ipc.WorkUpdateMsg
+				_ = json.Unmarshal(raw, &update)
+				if update.Work.Model == "Claude Opus 5.6" {
+					found = true
+				}
+			}
+		})
+		return found
+	})
+}

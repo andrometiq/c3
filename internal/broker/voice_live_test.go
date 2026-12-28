@@ -172,7 +172,7 @@ func (c *liveVoiceTestChannel) SendReply(args c3types.ReplyArgs) (int64, error) 
 	return id, nil
 }
 
-func (c *liveVoiceTestChannel) ShowWork(int64, *int64, int64, []channel.WorkLine, int) (int64, error) {
+func (c *liveVoiceTestChannel) ShowWork(int64, *int64, int64, []channel.WorkLine, int, string) (int64, error) {
 	return 0, channel.ErrNotNow
 }
 

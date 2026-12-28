@@ -128,7 +128,9 @@ checklist in `docs/WEB.md`, guests with real accounts and each agent, a Codex re
 These pass alone and fail under load (timing waits), all in `internal/broker` unless named:
 `TestControlledRestartCapRacesAnswerExactlyOnce`, `TestVoiceFetch_HandlerUnavailableParksUntilRestored`,
 `TestHandleObserve_ReservesItsLargerEnvelope`, `TestAnAnswerFromTheFormerChatIsNotTheNextOnes` (`cmd/c3-t3-adapter`),
-and under `-race` `TestSourceSchedulerRestartTargetsKeepOwnOccurrenceInReplacement`.
+and under `-race` `TestSourceSchedulerRestartTargetsKeepOwnOccurrenceInReplacement`,
+`TestAStoppedMoveLosesNothingAndGoesOn`, `TestARequestIsAnsweredOnce` (`cmd/c3-t3-adapter`), and
+`TestALongAnswerIsReadFast` (`cmd/c3-t3-adapter`).
 `TestWebHeldCopyAndKeyboardlessPermissionNotice` fails under `-count>1`, because state carries over between runs.
 
 When the hook or `make ci` fails on one of these, run it alone before you suspect the change:

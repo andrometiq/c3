@@ -178,7 +178,7 @@ func TestShowTranscribingSendEditAndSharedSignFallback(t *testing.T) {
 	}
 	// ShowWork must now use plainSign directly (single call, no tg-emoji retry).
 	beforeWork := len(client.snapshot())
-	if _, err := c.ShowWork(-100, nil, 0, workLines, 1); err != nil {
+	if _, err := c.ShowWork(-100, nil, 0, workLines, 1, ""); err != nil {
 		t.Fatalf("ShowWork after shared fallback: %v", err)
 	}
 	afterWork := client.snapshot()[beforeWork:]

@@ -36,7 +36,7 @@ func (c *workChannel) LastMessage(int64, *int64) int64 {
 	return c.newest
 }
 
-func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []channel.WorkLine, minutes int) (int64, error) {
+func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []channel.WorkLine, minutes int, model string) (int64, error) {
 	if c.showsIn != nil {
 		c.showsIn(chat, false)
 		return 1, nil
@@ -58,8 +58,15 @@ func (c *workChannel) ShowWork(chat int64, _ *int64, message int64, lines []chan
 	for _, line := range lines {
 		text = append(text, line.Text+map[string]string{"running": " …", "failed": " ❌"}[line.Status])
 	}
+	var foot []string
 	if minutes > 0 {
-		text = append(text, fmt.Sprint(minutes, " min"))
+		foot = append(foot, fmt.Sprint(minutes, " min"))
+	}
+	if model != "" {
+		foot = append(foot, model)
+	}
+	if len(foot) > 0 {
+		text = append(text, strings.Join(foot, " · "))
 	}
 	c.shown[message] = strings.Join(text, " / ")
 	return message, nil
@@ -746,4 +753,24 @@ func TestAnOldListIsReplaced(t *testing.T) {
 	if c.newest != 2 {
 		t.Errorf("newest = %d, want 2", c.newest)
 	}
+}
+
+func TestTheModelOfAList(t *testing.T) {
+	c := newWorkChat(t)
+	agent := c3types.Step{ID: "a", Kind: c3types.StepAgent, Status: "running", Words: "Subagent: look", Began: c.at(50)}
+	tell := func(state, model string, seconds int) {
+		raw, _ := json.Marshal(ipc.WorkUpdateMsg{Op: ipc.OpWorkUpdate, Work: c3types.Work{Chat: "telegram/-100", Turn: "1", State: state, Began: c.begun, Model: model, Steps: []c3types.Step{agent}}})
+		c.broker.takeWork(c.holder, raw)
+		c.broker.work.chats[c.key].heard = c.at(seconds)
+	}
+	tell(c3types.WorkRunning, "Claude Opus 5.6", 3)
+	c.after(3, "Subagent: look … / Claude Opus 5.6")
+	c.after(60, "Subagent: look … / 1 min · Claude Opus 5.6")
+	tell(c3types.WorkRunning, "Gemini Neon (Antigravity-work)", 64)
+	c.after(64, "Subagent: look … / 1 min · Gemini Neon (Antigravity-work)")
+	// Once the turn ends and only a subagent runs on, the parent turn's model is not shown.
+	tell(c3types.WorkDone, "Gemini Neon (Antigravity-work)", 120)
+	c.after(121)
+	c.after(125)
+	c.after(129, "Subagent: look … / 1 min")
 }

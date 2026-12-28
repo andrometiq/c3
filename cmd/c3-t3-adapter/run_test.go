@@ -1258,17 +1258,23 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	hasRules := func(text string) bool { return strings.Contains(text, "CHANNEL CAPABILITIES") }
 	chat.push(message(1, "one"))
 	waitForTexts(t, server, 1)
+	server.answer("ok")
 	chat.push(message(2, "two"))
 	if texts := waitForTexts(t, server, 2); !hasRules(texts[0]) || hasRules(texts[1]) {
 		t.Fatalf("the rules don't come once: %q", texts)
 	}
+	server.answer("ok")
+	eventually(t, "idle", func() (idle bool) {
+		adapter.members[threadID].locked(func() { idle = adapter.members[threadID].canSwitch() })
+		return idle
+	})
 
 	const model, agent = "Which model for this thread? Now: Small [Small Another agent…]",
 		"Which agent should go on with this thread? T3 hands it a selection of the conversation, not all of it. [Antigravity Antigravity (agy2)]"
 	adapter.members[threadID].hasTools.Store(true) // the first agent used them; of the next one that isn't known
 	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity", "Neon"} })
 	chat.push(message(3, "/model"))
-	lines := []string{model, agent, "Which model of Antigravity? [Neon Argon]", "This thread now uses Neon (Antigravity)."}
+	lines := []string{"ok", "ok", model, agent, "Which model of Antigravity? [Neon Argon]", "This thread now uses Neon (Antigravity)."}
 	waitForChat(t, chat, lines...)
 	if got := asJSON(server.last()["modelSelection"]); server.last()["type"] != "thread.model-selection.set" || got != `{"instanceId":"agy","model":"g4"}` {
 		t.Errorf("T3 got %v", server.last())
@@ -1296,7 +1302,7 @@ func TestAnotherAgentGoesOnWithTheThread(t *testing.T) {
 	settle()
 	chat.set(func() { chat.taps = []string{otherAgent, "Antigravity (agy2)", "Neon"} })
 	chat.push(message(7, "/model"))
-	lines = append(lines, model, agent, "Which model of Antigravity (agy2)? [Neon]", "T3 refused: Thread thread:1 has an active turn. It changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+	lines = append(lines, model, agent, "Which model of Antigravity (agy2)? [Neon]", "Neon (Antigravity (agy2)) takes over when this turn ends.")
 	waitForChat(t, chat, lines...)
 	server.refuses(nil)
 	chat.push(message(8, "still you"))

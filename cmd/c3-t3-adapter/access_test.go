@@ -1291,9 +1291,15 @@ func TestARegistryAgentIsGivenNoThreadOnAuto(t *testing.T) {
 		a.says("first")
 		switches(a, 100)
 		eventually(t, "a word on it", func() bool {
-			return slices.Contains(a.chat.received(), "T3 changes the agent only between turns, so send /model again when this one is over, or /stop first.")
+			return slices.Contains(a.chat.received(), "Big (Reg) takes over when this turn ends.")
 		})
 		a.took("first")
+		a.endTurn()
+		eventually(t, "lowered and switched after turn", func() bool {
+			got := a.chat.received()
+			return slices.Contains(got, now) && slices.Contains(got, nowSupervisedText+asksOwner)
+		})
+		a.took("first", "approval-required", "thread.model-selection.set")
 	})
 	t.Run("a new thread", func(t *testing.T) {
 		a := withMode(t, "acpRegistry", "approval-required")

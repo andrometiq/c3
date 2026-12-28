@@ -102,9 +102,11 @@ type conversation struct {
 	anewWait   time.Duration        // how long a rollback can explain Anew; 0 means reasonPatience
 	limits     []window             // of the agent's account, as they were when a turn last ran into one
 
-	threadWords    int  // how often T3 has told of the thread itself, with its mode
-	canAskOwner    bool // this broker lets nobody but the owner answer the owner's question
-	hasAskedBroker bool // whether it does, for a question from before
+	threadWords    int        // how often T3 has told of the thread itself, with its mode
+	canAskOwner    bool       // this broker lets nobody but the owner answer the owner's question
+	hasAskedBroker bool       // whether it does, for a question from before
+	knownProviders []provider // T3's agents as last seen, for naming the model of a run
+	isSwitching    bool       // C3 is setting the model now
 }
 
 func newConversation(state *threadState) *conversation {
@@ -644,6 +646,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	}
 	c.noteTakenBack()
 	c.unseen = slices.DeleteFunc(c.unseen, c.isShown)
+	c.checkPending()
 	for _, chat := range c.Chats {
 		c.noteHeld(chat, now)
 	}
@@ -682,8 +685,57 @@ func (c *conversation) closeRun(run string) {
 	c.isChanged = true
 }
 
+// isOver says whether a run has reached a terminal state.
 func isOver(run t3.Run) bool {
 	return slices.Contains([]string{"completed", "failed", "interrupted", "cancelled", "rolled_back"}, run.Status)
+}
+
+// hasOpenRun says whether T3 has an active or queued run of this thread.
+func (c *conversation) hasOpenRun() bool {
+	return c.queued != "" || c.latest(func(run t3.Run) bool { return !isOver(run) }) != ""
+}
+
+// canSwitch says whether T3 has no active or queued run of this thread, so another agent can take over without
+// cutting off a turn or getting ahead of messages that T3 already froze to the present agent.
+func (c *conversation) canSwitch() bool {
+	return c.isCurrent && !c.hasOpenRun()
+}
+
+func (c *conversation) canSwitchPending() bool { return c.PendingModel != nil && c.canSwitch() }
+
+// checkPending drops a remembered agent pick if T3 archived, deleted, or changed the thread meanwhile,
+// ignoring C3's own switch in flight or already applied.
+func (c *conversation) checkPending() {
+	p := c.PendingModel
+	if p == nil || !c.isCurrent {
+		return
+	}
+	sel := c.thread.ModelSelection
+	switch {
+	case c.thread.DeletedAt != "":
+		c.dropPending("")
+	case c.thread.ArchivedAt != "":
+		c.dropPending("The switch to " + p.Done + " was dropped because the thread was archived.")
+	case sel.InstanceID == p.Target.InstanceID && sel.Model == p.Target.Model || c.isSwitching: // C3's own change; who made it says so
+	case sel.InstanceID != "" && sel.InstanceID != p.From.InstanceID:
+		c.dropPending("This thread changed its agent in T3 meanwhile, so the switch to " + p.Done + " is off.")
+	case sel.Model != "" && sel.Model != p.From.Model:
+		c.dropPending("This thread changed its model in T3 meanwhile, so the switch to " + p.Done + " is off.")
+	}
+}
+
+func (c *conversation) dropPending(reason string) {
+	if c.PendingModel == nil {
+		return
+	}
+	chat := c.chatAt(c.PendingModel.Chat)
+	c.PendingModel, c.isChanged = nil, true
+	if chat != nil {
+		c.untell(chat, "model")
+		if reason != "" {
+			c.say(chat, reason)
+		}
+	}
 }
 
 // end acts on the first word that a run is over; T3 repeats it.

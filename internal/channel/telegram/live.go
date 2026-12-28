@@ -35,7 +35,7 @@ const (
 
 // workText is the whole look of a list, in Telegram's rich HTML. A line that runs begins with the sign, the others with the
 // sign of their kind.
-func workText(lines []channel.WorkLine, minutes int, sign string) string {
+func workText(lines []channel.WorkLine, minutes int, model, sign string) string {
 	text, isRunning := "", false
 	for _, line := range lines {
 		tag, words := "footer", workSigns[line.Kind]+html.EscapeString(line.Text)
@@ -50,8 +50,15 @@ func workText(lines []channel.WorkLine, minutes int, sign string) string {
 	if !isRunning { // between two steps the agent decides on the next
 		text += "<p>" + sign + " Thinking</p>"
 	}
+	var foot []string
 	if minutes > 0 {
-		text += fmt.Sprintf("<footer>%d min</footer>", minutes)
+		foot = append(foot, fmt.Sprintf("%d min", minutes))
+	}
+	if model != "" {
+		foot = append(foot, html.EscapeString(model))
+	}
+	if len(foot) > 0 {
+		text += "<footer>" + strings.Join(foot, " · ") + "</footer>"
 	}
 	return text
 }
@@ -87,10 +94,10 @@ func (c *Channel) withMovingSign(show func(sign string) (int64, error)) (int64, 
 
 // ShowWork shows a list as one silent message that changes. A draft (sendRichMessageDraft) won't do: while one is open, Telegram's
 // app has no Send button in the whole private chat, whatever the topic.
-func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, minutes int) (id int64, err error) {
+func (c *Channel) ShowWork(chatID int64, topicID *int64, message int64, lines []channel.WorkLine, minutes int, model string) (id int64, err error) {
 	err = c.withList(chatID, false, func(ctx context.Context) error {
 		id, err = c.withMovingSign(func(sign string) (int64, error) {
-			params := buildRichHTMLParams(chatID, workText(lines, minutes, sign), topicID, nil)
+			params := buildRichHTMLParams(chatID, workText(lines, minutes, model, sign), topicID, nil)
 			params["disable_notification"] = true
 			method := "sendRichMessage"
 			if message != 0 {
