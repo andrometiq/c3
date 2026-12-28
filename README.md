@@ -4,10 +4,6 @@ Every vendor's remote mode gives you one agent, in that vendor's app. C3 gives y
 them in one Telegram group: a forum topic per project, and whichever CLI is attached to the
 topic answers there. Claude Code on one project, Codex on the next, no app switch.
 
-> This page describes v0.6.0, which isn't released yet. The released v0.5.2 has no T3 Code support, no guests, no upload
-> links, and no `c3-broker service` or `refresh-hosts`: read [its own README](https://github.com/Andrometiq/c3/blob/v0.5.2/README.md),
-> or build from source.
-
 ## Why C3
 
 - **One inbox for every agent.** Claude Code, Codex, Cursor, Grok Build, Antigravity, dcode,

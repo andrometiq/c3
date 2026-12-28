@@ -16,13 +16,11 @@ an item is built. Rulings are in [`DECISIONS.md`](DECISIONS.md).
   - the ringing line is C3's own and says that a message waits; the agent reads the text as a tool's result. It never
     counts as the owner's word, so it approves nothing;
   - short, without attachments: work is handed over in a file or on a board. Every ring is logged.
-- **Watches that C3 keeps.** An agent hands C3 something to watch (a time, a file, a process, a command), and C3 watches
-  without an agent or tokens, across its own restarts. An event goes to the topic: to the human only, with a button that
-  passes it on, or to the agent too. A command runs only after the owner's tap on exactly that command. One rate limit
-  with growing gaps covers all watches, and one command lists and stops them.
-- **Work at set times,** such as a report every morning (decided, not built). C3 will have watches (a script, a file, or
-  a time, without an agent), and work for an agent at a set time will use T3 Code's own clock; both show in one list in
-  the chat, with a new task confirmed on a card.
+- **More for watches.** C3 keeps watches of a time, a file and a command, without an agent and across its restarts
+  (`docs/USAGE.md`, "Watches"). Missing: a process to watch, and an event that goes on to the agent, at once or by a
+  button.
+- **Work at set times,** such as a report every morning (decided, not built). Work for an agent at a set time will use
+  T3 Code's own clock; it shows in one list with C3's watches in the chat, with a new task confirmed on a card.
 
 ## Questions and approvals
 
@@ -68,8 +66,6 @@ Boards serve understanding, not a format (D045).
 
 ## Voice
 
-- **Shorter way from speech to agent:** measure each part first (download, transcription, delivery), then decide between
-  another provider, a local one, and audio straight to the model. Tell the agent how sure the transcription is.
 - **A live voice** that says what the agents do and passes on what the owner says, over one topic or several, later as
   a phone call or in the car: [design capture](docs/future/on-the-go-voice-channel.md).
 - **A voice ID on every voice message.** It tells the agent whether this is the operator, or somebody heard before, and
@@ -85,7 +81,7 @@ Boards serve understanding, not a format (D045).
 - Albums as one message, sending received media back by `file_id`, forwarding.
 - Underline, inline mentions, sending a location.
 - An attachment tool that returns the content itself, for hosts that can't read files, such as Claude Desktop.
-- The agent's reasoning in the chat, while it works.
+- The agent's reasoning in the chat while it works, beyond T3 Code threads, which show it.
 - `/list` and `/route` in Telegram, a view over all sessions, lasting message history.
 - A third channel (Slack, Matrix, …). `docs/CHANNELS.md` lists what is in the way.
 - Opening the web chat through Telegram Login or as a Telegram Mini App.

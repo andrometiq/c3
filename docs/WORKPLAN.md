@@ -5,17 +5,18 @@ lands; git history keeps the rest.
 
 ## Where things stand
 
-- The last release is `v0.5.2`. **`v0.6.0` is not released yet:** the maintainer tags it when the T3 steps below are
-  done, so when a T3 Code thread can do what C3 offers in Claude Code and Antigravity.
-- Already on `master` for it: T3 Code threads in Telegram (D051), full access per T3 thread (D052), Claude tool
-  approvals and attachment auto-reads in T3 (D053), handing a board over to another session (D042 amended), `/status`,
-  guests (D050), upload links, starting with the computer, every version of a board's page kept (D048), and the fixes of
-  a release audit.
-- At the release, take the remark about v0.6.0 out of README, INSTALL and `plugins/c3/commands/setup.md`
-  (`plugins/c3/.claude-plugin/plugin.json` is already at `0.6.1`).
+- The last release is `v0.6.0`.
 - Boards stay a preview until any user can open them from a phone (`ROADMAP.md`, "Boards and the web chat").
 
-## Next: small fixes that wait for nothing
+## Next: voice as a whole
+
+- **Cleaner and faster transcription:** fewer wrong words, and a shorter way from speech to agent: measure each part
+  first (download, transcription, delivery), then cut where it is slow. Tell the agent how sure the transcription is.
+- **Other services,** a local one among them.
+- **Audio straight to the model,** for agents whose model takes it.
+- **A keyword list that keeps itself up to date:** `plugins/c3/stt/stt-pkg/vocabulary.txt` is written by hand today.
+
+## Small fixes that wait for nothing
 
 - **Store first, then accept:** the web chat says "sent" before a message is on disk (`docs/CHANNELS.md`, "`Emit`
   acceptance versus durability").
@@ -24,14 +25,13 @@ lands; git history keeps the rest.
   them queued.
 - A replayed attach to the private chat may end at the `disambiguate_dm` question, and one outside the default group may
   miss its topic. Test it with a topic named "dm".
-- Browser checks still have `continue-on-error: true` on the hosted runner (`.github/workflows/ci.yml`); take
-  `continue-on-error` out once they pass there.
+- Browser checks and the macOS and Windows job still have `continue-on-error` on the hosted runner
+  (`.github/workflows/ci.yml`); take it out once they pass there.
 - Documents behind the code: `docs/USAGE.md` on the start after a reboot.
 
-## The T3 steps
+## Then: the rest of the T3 steps
 
-What moving a session into T3 needs comes first: steps 2 and 3 are built side by side, the others follow in
-this order. A step with new power over an agent (approvals, full access, agents ringing each other) gets a review of
+In this order. A step with new power over an agent (approvals, full access, agents ringing each other) gets a review of
 its trust side. Two rules hold for all: more power only by an owner's tap, never by a guest's message or an agent's
 call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 
@@ -39,22 +39,13 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
    Supervised, C3's own tools wait for a yes in T3 with every agent but Claude Code. Asking something back counts as
    Deny. One helper of a thread can't be stopped alone. `auto_attach_on_resume: false` costs T3 threads their topic. The self-check doesn't run by itself
    for a new T3 version.
-2. **More than one chat per thread, then boards and Magic Links, then the web chat with voice.** Most of what T3 threads
-   lack hangs on this. The state is already split into thread and chat (`cmd/c3-t3-adapter/state.go`). The chat that
-   asked gets the answer, unless the owner switched the output by word; the strictest chat decides what may go in.
-3. **Waiting messages.** See, take back or push in what waits in T3. Threads that sleep, so that a message only waits
-   until the owner wakes the thread: the design is open, and "store first" comes before it.
-4. **Settings of a thread.** After `/model`, `/effort`, full access and the permission mode: the agent's other options,
-   a restart of the agent, and a word when it runs with old C3 tools.
-5. **Find and start threads.** Agent, model, mode and worktree for a new thread, the first thread of a fresh T3, a new
-   topic with it, one session from the terminal (T3 brings in a whole project), search, archive and bring back, letting
-   go of a topic from `/t3`, the agent's own commands in a list.
-6. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes, crisp mode and
+2. **Start threads.** Agent, model, mode and worktree for a new thread, and the first thread of a fresh T3: today a new
+   thread takes the project's or another thread's model, in the project's own folder.
+3. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes, crisp mode and
    dictation in parts, `/c3:ping` and `/c3:sessions` for threads, files over 50 MB.
-7. **See the work.** What the agent does in one message, what it writes between steps, work at the desk, plan mode and
-   to-dos; then changed files, undo and fork; then compacting by itself and a cap on cost.
-8. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
-9. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed
+4. **See the work.** Work at the desk and plan mode; then undo and fork; then compacting by itself and a cap on cost.
+5. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
+6. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed
    that for Grok Build and OpenCode in the versions after 0.1.17. Test both, then correct the table in `docs/USAGE.md`.
 
 ## Clean-up
@@ -62,12 +53,11 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 An audit of the whole code found it fit to build on. What is left of its list goes with the feature that touches the
 same code, and the rest in a round of its own at the end:
 
-- one way for each thing (writing a file safely, C3's own messages into the queue, button prefixes, the table of hosts),
-  and big files split by subject;
-- out goes what nobody calls: records of the time before v0.1.0, tests copied between adapters;
+- one way for each thing (C3's own messages into the queue), and big files split by subject;
+- out goes what nobody calls: records of the time before v0.1.0. `migrate-legacy` stays in the package for now, because
+  the updater of v0.5.2 refuses a package without it;
 - T3 threads move to the negotiated delivery, then the other adapters, then the old path goes;
-- before a third channel: one contract and one conformance test for channels, and T3 out of the Telegram package;
-- a weekly test run on macOS and Windows.
+- before a third channel: one contract and one conformance test for channels, and T3 out of the Telegram package.
 
 ## Known leftovers
 
