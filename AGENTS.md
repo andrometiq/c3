@@ -50,6 +50,9 @@ Keep the tree green: build + `go test ./...` must pass before a change is consid
 
 ## Releases
 
+- Versioning (D065): pre-1.0, patch releases (`v0.X.Y`) carry bugfixes, CI/reliability work, and
+  small UX tweaks on existing surfaces; minor releases (`v0.X.0`) mark major milestones or new
+  headline surfaces.
 - A release is a pushed `v*` tag: the release workflow builds the GitHub Release and the updater
   reads the latest release. Pushing the default branch or redeploying a local broker is not a
   release. An untagged local build may report release version `dev`, and a local deploy alone

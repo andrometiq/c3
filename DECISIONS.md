@@ -3,6 +3,20 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D065: Pragmatic minor vs. patch release versioning
+
+**Date:** 2026-12-28
+
+**Decision:** while C3 is pre-1.0 (`v0.X.Y`), patch releases (`v0.X.Y`) carry
+bugfixes, reliability/CI improvements, and small UX or quality-of-life tweaks
+on existing surfaces; minor releases (`v0.X.0`) are reserved for major
+milestones or new headline surfaces (such as T3 Code integration, a voice
+overhaul, or a new channel/board milestone).
+
+**Why:** keeping minor bumps meaningful makes the release list easy to scan for
+users while allowing fast, frequent patch releases for fixes and day-to-day
+workflow polish without inflating minor numbers every week.
+
 ## D064: A voice note's message turns from "Transcribing…" into its words
 
 **Date:** 2026-12-27
