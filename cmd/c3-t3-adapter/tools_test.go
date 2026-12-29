@@ -154,8 +154,11 @@ func (t *testThread) NoteTools(hash string, pid int) {
 	defer t.mu.Unlock()
 	t.tools = append(t.tools, fmt.Sprint(hash, " ", pid))
 }
-func (t *testThread) Replying(string) func() error {
+func (t *testThread) Replying(_ string, hasText bool) func() error {
 	return func() error {
+		if !hasText {
+			return nil
+		}
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.replies++
@@ -187,6 +190,38 @@ func TestReplyIsRecordedBeforeItsResult(t *testing.T) {
 	}
 	if _, replies := thread.seen(); replies != 1 {
 		t.Fatalf("%d replies recorded when the agent got the result, want 1", replies)
+	}
+}
+
+func TestMediaOnlyReplyDoesNotRecordTextReplyExceptOnBoard(t *testing.T) {
+	thread := newTestThread(t, "a")
+	if _, failed := runTool(context.Background(), thread, "reply", map[string]any{"text": "   ", "media": []any{map[string]any{"path": "/tmp/a.pdf"}}}); failed {
+		t.Fatal("media-only Telegram reply failed")
+	}
+	if _, replies := thread.seen(); replies != 0 {
+		t.Fatalf("media-only Telegram reply recorded %d replies, want 0", replies)
+	}
+	if _, failed := runTool(context.Background(), thread, "reply", map[string]any{"text": "", "media": []any{map[string]any{"path": "/tmp/a.pdf", "caption": "   "}}}); failed {
+		t.Fatal("whitespace-caption media reply failed")
+	}
+	if _, replies := thread.seen(); replies != 0 {
+		t.Fatalf("whitespace-caption media reply recorded %d replies, want 0", replies)
+	}
+	if _, failed := runTool(context.Background(), thread, "reply", map[string]any{"text": "", "media": []any{map[string]any{"path": "/tmp/a.png", "caption": "Here is the chart."}}}); failed {
+		t.Fatal("captioned media reply failed")
+	}
+	if _, replies := thread.seen(); replies != 1 {
+		t.Fatalf("captioned media reply recorded %d replies, want 1", replies)
+	}
+
+	boardThread := newTestThread(t, "b")
+	b := board(12)
+	boardThread.session.SetRouteState([]ipc.RouteRef{b}, &b)
+	if _, failed := runTool(context.Background(), boardThread, "reply", map[string]any{"text": "", "media": []any{map[string]any{"path": "/tmp/page.html"}}}); failed {
+		t.Fatal("board page publish reply failed")
+	}
+	if _, replies := boardThread.seen(); replies != 1 {
+		t.Fatalf("board page publish recorded %d replies, want 1", replies)
 	}
 }
 
@@ -366,8 +401,8 @@ func TestToolDescriptions(t *testing.T) {
 		if tool.Name != "reply" {
 			continue
 		}
-		if !strings.HasPrefix(tool.Description, chatRules) || !strings.Contains(tool.Description, guidance(*caps)) {
-			t.Errorf("reply's description lacks the rules or the sheet:\n%s", tool.Description)
+		if !strings.HasPrefix(tool.Description, chatRules) || !strings.Contains(tool.Description, crispForChat) || !strings.Contains(tool.Description, guidance(*caps)) {
+			t.Errorf("reply's description lacks the rules, crisp protocol, or the sheet:\n%s", tool.Description)
 		}
 		if length := utf8.RuneCountInString(tool.Description); length > mode.MaxInstructionsRunes {
 			t.Errorf("reply's description has %d characters", length)

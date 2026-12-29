@@ -29,9 +29,16 @@ import (
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
+const (
+	sheetReplyAsked  = "asked"
+	sheetReplyDirect = "direct"
+
+	crispForChat = mode.CrispProtocol + " Applies to chat replies; turns typed in T3 stay full detail."
+)
+
 const mayAsk = "When you need permission, just make the call: it can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
 
-const askedForTools = "In this thread, answer the chat WITHOUT C3's `reply` tool, whatever its description says: write your whole answer here as your last message, and C3 passes it on. For project-folder files (without guests), end your last message with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file instead of calling `reply` (put any captions in the message text). T3 asks the user before each of C3's tools, so use one only for what needs it, such as buttons; if C3 refuses a plain or project-file `reply` without asking the user, write your answer (and any `[📎 ...]` lines) as your last message; if the user denied a file, don't resend it."
+const askedForTools = "In this permission mode, T3 asks the user before each of C3's tools, so answer Telegram and web turns WITHOUT C3's `reply` tool: write a short, crisp, mobile-friendly answer (per Crisp mode — no wall of text) here as your last message, and C3 passes it on without a tap. For project-folder files (without guests), end your last message with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file instead of calling `reply` (put any captions in the message text). Use C3's tools for what needs them, such as boards (`board:...`), buttons, or non-project files; if C3 refuses a plain or project-file `reply` without asking the user, write your crisp answer (and any `[📎 ...]` lines) as your last message; if the user denied a file, don't resend it."
 
 const withoutTool = "If you have no `reply` tool here, you can't use C3's other tools in this thread either. Mention that only when it matters; your final answer is passed on to the chat."
 
@@ -190,9 +197,25 @@ func (m *member) manual(chat *chatState) string {
 	return text
 }
 
-// sheet adds to a chat's manual what the agent can't do there itself, and without C3's tools.
-func sheet(text, driver string, hasTools bool) string {
-	if driver == "antigravity" {
+func sheetMode(driver, runtimeMode string, isBoard bool) string {
+	if driver == "antigravity" && runtimeMode != fullMode && !isBoard {
+		return sheetReplyAsked
+	}
+	return sheetReplyDirect
+}
+
+// sheet adds to a chat's manual Crisp mode, permissions guidance, and what the agent can't do without C3's tools.
+// On full-access Antigravity calls C3's `reply` tool directly like Claude (no approval tap); on stricter modes T3
+// prompts before every Antigravity MCP call, so Telegram/web turns get askedForTools for tap-free crisp mirroring.
+func sheet(text, driver, runtimeMode string, hasTools, isBoard bool) string {
+	return sheetFor(text, sheetMode(driver, runtimeMode, isBoard), hasTools, isBoard)
+}
+
+func sheetFor(text, replyMode string, hasTools, isBoard bool) string {
+	if !isBoard {
+		text = crispForChat + "\n\n" + text
+	}
+	if replyMode == sheetReplyAsked {
 		text = askedForTools + "\n\n" + text
 	} else if !hasTools {
 		text = withoutTool + "\n\n" + text
@@ -287,7 +310,7 @@ func (m *member) handOverWith(ctx context.Context, messages []c3types.Inbound, i
 		m.locked(func() {
 			send.Try = m.Refused
 			if t := chat.Trying; t != nil && len(t.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(t.Keys, key) }) {
-				send.ID, send.Try, send.Agent = t.ID, t.Try, t.Agent
+				send.ID, send.Try, send.Agent, send.SheetReply = t.ID, t.Try, t.Agent, t.SheetReply
 			}
 		})
 		var err error
@@ -337,10 +360,10 @@ func (c *conversation) landed(send handover) {
 	for _, chat := range c.Chats {
 		chat.NeedsSheet = chat.NeedsSheet || send.IsFresh // the rules go with the context
 		if !send.IsRaw && (send.Rules == chat.Route || send.Rules == "" && chat.isOurs(messagePrefix+send.ID)) {
-			if chat.NeedsSheet {
+			if chat.NeedsSheet || chat.SheetReply != send.SheetReply {
 				chat.Sheet = messagePrefix + send.ID
 			}
-			chat.NeedsSheet, chat.Agent = false, send.Agent
+			chat.NeedsSheet, chat.Agent, chat.SheetReply = false, send.Agent, send.SheetReply
 		}
 	}
 	if c.isChanged = true; send.IsFresh {
@@ -1378,8 +1401,17 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	}
 	var records map[string]any
 	if raw == "" {
+		wantsReply := sheetMode(driver, mode, to.isBoard())
+		effectiveSheet := wantsReply
+		if driver == "antigravity" && !to.isBoard() && (send.SheetReply == sheetReplyAsked || wantsReply == sheetReplyAsked) {
+			effectiveSheet = sheetReplyAsked
+		}
+		m.locked(func() {
+			needsSheet = needsSheet || to.SheetReply != effectiveSheet
+		})
+		send.SheetReply = effectiveSheet
 		if needsSheet {
-			about.Notice, about.Rules = notice, sheet(m.manual(to), driver, m.hasTools.Load())
+			about.Notice, about.Rules = notice, sheetFor(m.manual(to), effectiveSheet, m.hasTools.Load(), to.isBoard())
 			if !hasBegunAnew && !hasGuests {
 				if earlier := m.earlierNote(ctx, driver); earlier != "" {
 					about.Rules += "\n\n" + earlier
@@ -1428,6 +1460,9 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		if chat.Pending, m.isChanged = messagePrefix+send.ID, true; send.Keys != nil {
 			chat.Trying = &send
 		}
+		if raw == "" && !to.isBoard() && send.SheetReply != "" {
+			m.setRunSheet(messagePrefix+send.ID, send.SheetReply)
+		}
 		if len(messages) > 0 {
 			remember(&chat.Asked, asked{messagePrefix + send.ID, messages[len(messages)-1].MessageID})
 		}
@@ -1449,6 +1484,10 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		switch {
 		case errors.As(err, &refused):
 			m.settled(send)
+			delete(m.RunSheet, messagePrefix+send.ID)
+			if len(m.RunSheet) == 0 {
+				m.RunSheet = nil
+			}
 			m.Refused, m.refusal, m.isChanged = m.Refused+1, send.Keys, true
 		case err == nil:
 			m.landed(send)

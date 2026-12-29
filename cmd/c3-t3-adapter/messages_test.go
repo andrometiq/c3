@@ -753,7 +753,7 @@ func TestAMessageDuringAReplyIsNotAnsweredByIt(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	chat.push(message(1, "first"))
 	waitForEmptyQueue(t, chat)
-	accepted := toolsOf(t, adapter).Replying(routeID(alpha()))
+	accepted := toolsOf(t, adapter).Replying(routeID(alpha()), true)
 	chat.push(message(2, "second"))
 	waitForEmptyQueue(t, chat)
 	if err := accepted(); err != nil {

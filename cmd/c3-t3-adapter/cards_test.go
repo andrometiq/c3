@@ -203,7 +203,7 @@ func (f *fakeT3) answers() []string {
 
 const (
 	tappedDeny   = ": The user tapped Deny in chat"
-	toldOwn      = ": The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
+	toldOwn      = ": " + whyOwn
 	wroteInstead = ": The user wrote a message in the chat instead of approving this"
 	least        = "\n" + leastText
 	blind        = "\n⚠️ " + leastText
@@ -2588,4 +2588,173 @@ func TestAntigravityOwnFilesRefreshSeededFolder(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestAntigravityPlainTextBoardAndMultiChatNotAutoDeclined(t *testing.T) {
+	for name, tc := range map[string]struct {
+		chats      []ipc.RouteRef
+		askers     []string // routes that wrote into run:1
+		output     string
+		channel    string
+		replyTo    int64
+		muted      bool
+		mixed      bool
+		guestShare bool
+		replied    bool
+		runSheet   string
+		want       string
+	}{
+		"board channel with reply_to is never auto-declined": {
+			chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{"board/12"}, channel: "board:plan", replyTo: 6, want: "",
+		},
+		"board asker without channel and with reply_to is never auto-declined": {
+			chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{"board/12"}, replyTo: 6, want: "",
+		},
+		"board asker without channel or reply_to is never auto-declined": {
+			chats: []ipc.RouteRef{board(12)}, askers: []string{"board/12"}, want: "",
+		},
+		"both telegram and board asked, explicit telegram channel is not auto-declined": {
+			chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{routeID(alpha()), "board/12"}, channel: "telegram", want: "",
+		},
+		"only telegram asked with quiet board, explicit board channel is not auto-declined": {
+			chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{routeID(alpha())}, channel: "board:plan", want: "",
+		},
+		"only telegram asked with quiet board, plain telegram reply still auto-declines": {
+			chats: []ipc.RouteRef{alpha(), board(12)}, askers: []string{routeID(alpha())}, channel: "telegram", want: whyOwn,
+		},
+		"telegram asked, output redirected to web, explicit telegram channel is not auto-declined": {
+			chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha())}, output: "web/1", channel: "telegram", want: "",
+		},
+		"telegram asked, output redirected to web, explicit web channel auto-declines": {
+			chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha())}, output: "web/1", channel: "web", want: whyOwn,
+		},
+		"both telegram and web asked without output redirect is not auto-declined": {
+			chats: []ipc.RouteRef{alpha(), webChat()}, askers: []string{routeID(alpha()), "web/1"}, channel: "telegram", want: "",
+		},
+		"muted thread does not auto-decline plain text": {
+			chats: []ipc.RouteRef{alpha()}, askers: []string{routeID(alpha())}, muted: true, want: "",
+		},
+		"mixedTurn does not auto-decline plain text": {
+			chats: []ipc.RouteRef{alpha()}, askers: []string{routeID(alpha())}, mixed: true, want: "",
+		},
+		"shared guest turn does not auto-decline plain text": {
+			chats: []ipc.RouteRef{alpha()}, askers: []string{routeID(alpha())}, guestShare: true, want: "",
+		},
+		"already replied on direct run is not auto-declined": {
+			chats: []ipc.RouteRef{alpha()}, askers: []string{routeID(alpha())}, replied: true, runSheet: sheetReplyDirect, want: "",
+		},
+		"replied on asked run still auto-declines plain text": {
+			chats: []ipc.RouteRef{alpha()}, askers: []string{routeID(alpha())}, replied: true, runSheet: sheetReplyAsked, want: whyOwn,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := aMember(t)
+			m.locked(func() { m.syncChats(tc.chats) })
+			m.working.Wait()
+			m.Output = tc.output
+			m.isMuted = tc.muted
+			in := map[string]any{"text": "short reply"}
+			if tc.channel != "" {
+				in["channel"] = tc.channel
+			}
+			if tc.replyTo != 0 {
+				in["reply_to"] = tc.replyTo
+			}
+			var events []string
+			if tc.mixed {
+				tgMsg := messagePrefix + "1" + chatMark(routeID(alpha()))
+				events = []string{
+					runIs("run:0", 1, "completed", tgMsg),
+					fmt.Sprintf(`message.updated {"id":%q,"runId":"run:0","createdBy":"user"}`, tgMsg),
+					runIs("run:desk", 2, "completed", "typed:1"),
+					`message.updated {"id":"typed:1","runId":"run:desk","createdBy":"user"}`,
+					runIs("run:1", 3, "running", "agent:1"),
+					`message.updated {"id":"agent:1","runId":"run:1","createdBy":"agent"}`,
+				}
+			} else {
+				for i, route := range tc.askers {
+					msgID := fmt.Sprintf("%s%d%s", messagePrefix, i+1, chatMark(route))
+					if i == 0 {
+						events = append(events, runIs("run:1", 1, "running", msgID))
+					}
+					events = append(events, fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msgID))
+				}
+				if tc.guestShare {
+					m.Chats[0].HasGuests = true
+					events = append(events, `message.updated {"id":"typed:1","runId":"run:1","createdBy":"user"}`)
+				}
+			}
+			events = append(events, agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", in)...)
+			play(t, m.conversation, made(events...))
+			if tc.mixed {
+				m.startedBy["run:1"] = []string{"run:0", "run:desk"}
+			}
+			if tc.runSheet != "" {
+				m.setRunSheet("run:1", tc.runSheet)
+			}
+			if tc.replied {
+				m.Chats[0].Replied = "run:1"
+			}
+			if got := m.canDoWithout(m.items["asks:a"]); got != tc.want {
+				t.Errorf("canDoWithout = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// If C3 auto-declines a plain reply (whyOwn) in a run previously recorded as "direct", it marks
+// RunSheet[run] = "asked" so the closing answer C3 just asked Antigravity to write is never
+// suppressed if the user later approves a buttons/file reply in that same run.
+func TestAntigravityAutoDeclineMarksDirectRunAsked(t *testing.T) {
+	server, chat, adapter := connectedChat(t)
+	server.set(func() {
+		server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+	})
+	server.waitsForAnswers()
+	chat.set(func() { chat.access = ipc.FullAccessKeep })
+	server.tell(inT3("full-access", "agy"))
+	waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+		return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+	})
+
+	chat.push(message(1, "run check"))
+	waitForTexts(t, server, 1)
+	msg1 := server.last()["messageId"].(string)
+	server.tell(
+		`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+		fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msg1),
+	)
+	eventually(t, "run:1 recorded as direct", func() (ok bool) {
+		adapter.members[threadID].locked(func() { ok = adapter.members[threadID].RunSheet["run:1"] == sheetReplyDirect })
+		return ok
+	})
+
+	// C3 auto-declines plain reply with whyOwn -> upgrades RunSheet["run:1"] to "asked".
+	server.tell(withFeedback(agyAsksInput("a", 10, "antigravity", "c3_t3.reply", "MCP Tool reply", map[string]any{"text": "hi"}))...)
+	eventually(t, "plain reply auto-declined with whyOwn", func() bool {
+		return slices.Contains(server.answers(), "a decline"+toldOwn)
+	})
+	server.tell(requestIs("a", "command", "resolved", ""))
+	waitForEvents(t, server, adapter)
+	for _, line := range chat.received() {
+		if line != takenText {
+			t.Fatalf("unexpected chat message on auto-decline: %q", line)
+		}
+	}
+	adapter.members[threadID].locked(func() {
+		if got := adapter.members[threadID].RunSheet["run:1"]; got != sheetReplyAsked {
+			t.Errorf("RunSheet[run:1] after whyOwn auto-decline = %q, want %q", got, sheetReplyAsked)
+		}
+	})
+
+	// User later approves a buttons reply in the same run; closing answer must still be delivered.
+	if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+		t.Fatal(err)
+	}
+	server.tell(
+		says("run:1", "The full answer is 42."),
+		fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+	)
+	waitForChat(t, chat, "The full answer is 42.")
 }

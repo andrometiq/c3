@@ -52,9 +52,12 @@ type agentThread interface {
 	// HasToolCall waits until T3 shows a dynamic_tool item of the run going on now that is still running, whose
 	// nativeItemRef is callID and whose tool is C3's of this name, or ctx ends.
 	HasToolCall(ctx context.Context, callID, tool string) bool
-	// Replying is called before a reply is sent to a chat, by its route. What it returns records that C3 accepted the
-	// reply, on disk before it returns. A message that comes in between isn't answered by it.
-	Replying(route string) func() error
+	// Replying is called before a reply is sent to a chat, by its route. hasText is true when the reply carries
+	// text, a non-empty media caption, or is a board page publish; false for a media-only reply whose text answer
+	// still follows as the last message. What it returns records on disk before returning that C3 accepted the reply
+	// (always noting SpokeRun so an empty closing message stays silent, and setting Replied when hasText is true). A
+	// message that comes in between isn't answered by it.
+	Replying(route string, hasText bool) func() error
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
 	// agent should tell the user about it. The session holds the chat already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
@@ -226,7 +229,7 @@ func property(kind, description string) map[string]any {
 // and the first message from the chat has it as well.
 func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 	messageID := property("integer", "The message's id, from the c3-chat context that came with it or from reply's answer.")
-	reply := chatRules + "\n" + mode.FormatRule + " Keep it short: a few lines, one topic at a time."
+	reply := chatRules + "\n" + mode.FormatRule + "\n" + crispForChat
 	media := c3types.Capabilities{}
 	if caps != nil {
 		media = *caps
@@ -377,8 +380,10 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	delete(args, "asked_to_send")
 	switch tool {
 	case "reply":
+		text, _ := args["text"].(string)
+		hasText := strings.TrimSpace(text) != "" || hasMediaCaption(args["media"]) || to.isBoard()
 		// An agent that stops waiting doesn't stop the message, and whether it went out decides if the final answer is passed on.
-		accepted := thread.Replying(to.Route)
+		accepted := thread.Replying(to.Route, hasText)
 		result := session.CallTool(context.WithoutCancel(ctx), thread.Conn(), tool, args)
 		if !result.IsError {
 			if err := accepted(); err != nil {
@@ -397,6 +402,18 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 		return session.Retranscribe(ctx, thread.Conn(), fileID, 0)
 	}
 	return adaptercore.ErrorResult("C3 has no tool " + tool + " in T3.")
+}
+
+// hasMediaCaption reports whether any entry in a reply's media array carries a non-empty caption.
+func hasMediaCaption(raw any) bool {
+	items, _ := raw.([]any)
+	for _, item := range items {
+		m, _ := item.(map[string]any)
+		if caption, _ := m["caption"].(string); strings.TrimSpace(caption) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // told adds to a result where the call went, if the thread has more than one chat.

@@ -48,6 +48,7 @@ type threadState struct {
 	IsFresh     bool                // the next message starts with an empty context
 	Fresh       string              `json:",omitempty"` // the last message that took that, by T3's id, or byItsWords
 	FullRun     string              // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+	RunSheet    map[string]string   `json:",omitempty"` // non-board sheet reply mode ("asked" or "direct"), by run id (or message id until its run starts)
 	DeniedFiles map[string][]string `json:",omitempty"` // file paths the user denied in a reply approval, by run ("*" denies all)
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
@@ -84,8 +85,9 @@ type chatState struct {
 	Notice    string // the broker's word on a Telegram chat as it was attached: that it has guests
 	HasGuests bool   // and a guest has written there
 
-	Replied   string     // the run in which the agent last replied to it
+	Replied   string     // the run in which the agent last replied to it with text
 	RepliedAt int64      // and the last item of that run then
+	SpokeRun  string     `json:",omitempty"` // the run in which the agent last sent any reply (including media-only)
 	Pending   string     // the message handed over since then, by T3's id for it
 	Trying    *handover  // one that T3 may or may not have
 	Asked     []asked    // the messages from here that T3 was given, newest last
@@ -105,6 +107,7 @@ type chatState struct {
 	NeedsSheet bool   // the next note carries the rules for this chat
 	Agent      string // who has the rules, as T3 names its set-ups of agents
 	Sheet      string `json:",omitempty"` // the message that carried them, by T3's id
+	SheetReply string `json:",omitempty"` // "", "asked" (Antigravity skips `reply`), or "direct" (uses `reply`)
 
 	isLeaving bool // the broker says that it went, and not yet which chats are left; nothing goes in from it
 	posted    []card
@@ -135,7 +138,7 @@ func (s *threadState) lose(chat *chatState) {
 	}
 	kept := &chatState{Route: chat.Route, Name: chat.Name, Notice: chat.Notice, HasGuests: chat.HasGuests, NeedsSheet: true, Agent: chat.Agent,
 		Trying: chat.Trying, StoppedAt: chat.StoppedAt, // else a message goes in twice, or past a /stop
-		Replied: chat.Replied, RepliedAt: chat.RepliedAt, Pending: chat.Pending, Asked: slices.Clone(chat.Asked), // else an answer comes twice, or as a reply to nothing
+		Replied: chat.Replied, RepliedAt: chat.RepliedAt, SpokeRun: chat.SpokeRun, Pending: chat.Pending, Asked: slices.Clone(chat.Asked), // else an answer comes twice, or as a reply to nothing
 		Answers: slices.Clone(chat.Answers), Closed: slices.Clone(chat.Closed), // else what was decided there can be decided again
 		Said: slices.Clone(chat.Said), Told: maps.Clone(chat.Told)}
 	// What was put in words comes again, or no answer to it would count. So does a line that wasn't sent yet, or that is
@@ -266,9 +269,10 @@ type handover struct {
 
 	IsFresh bool `json:",omitempty"` // it starts with an empty context
 
-	Agent string // whom it was written for: only that one has the rules then
-	Rules string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
-	Try   int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
+	Agent      string // whom it was written for: only that one has the rules then
+	Rules      string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
+	SheetReply string `json:",omitempty"` // the SheetReply value this handover carries (preserved across retries)
+	Try        int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 }
 
 func (h handover) command() string { return fmt.Sprintf("c3:cmd:%s:%d", h.ID, h.Try) }

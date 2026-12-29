@@ -741,3 +741,101 @@ func TestWhatIsInDoubtGoesFirst(t *testing.T) {
 		return isThere
 	})
 }
+
+// A second message from the same board waits for its own turn instead of steering into the first one's turn,
+// so each board part keeps its own reply_to and completed answer.
+func TestASecondBoardMessageQueuesInsteadOfSteering(t *testing.T) {
+	a := withBoard(t, "auto")
+	a.comments("first voice note on card 1")
+	if last := a.server.last(); last["deliveryIntent"] != "auto" {
+		t.Fatalf("first board message had deliveryIntent=%v, want auto", last["deliveryIntent"])
+	}
+	a.comments("second voice note on card 2")
+	if last := a.server.last(); last["deliveryIntent"] == "auto" {
+		t.Fatalf("second board message steered into the same board's active turn: %v", last)
+	}
+	a.ends("Answer to card 1\n[apply: Lock in]")
+	a.told("board/12: Answer to card 1\n[apply: Lock in] (to 1)")
+}
+
+// A second board message that arrives during a restart continuation (or usage-limit continuation /
+// background-woken run) of an earlier board turn still queues instead of steering into it, so both
+// board messages keep their own reply_to and answers.
+func TestBoardContinuationAndBackgroundRunsQueueSecondBoardMessage(t *testing.T) {
+	t.Run("restart continuation queues second board message and delivers both answers", func(t *testing.T) {
+		a := withBoard(t, "auto")
+		a.comments("first card comment")
+		if last := a.server.last(); last["deliveryIntent"] != "auto" {
+			t.Fatalf("first board message had deliveryIntent=%v, want auto", last["deliveryIntent"])
+		}
+		firstMsg := a.server.last()["messageId"].(string)
+
+		// T3 cancels run:1 and resumes it in restart continuation run:2.
+		a.server.set(func() {
+			a.server.turns[0].status = "cancelled"
+			a.server.turns = append(a.server.turns, &fakeTurn{number: 2, status: "running"})
+			a.server.add(
+				runIs("run:1", 1, "cancelled", firstMsg),
+				`run.updated {"id":"run:2","ordinal":2,"status":"running","restartContinuationOfRunId":"run:1"}`,
+			)
+		})
+		eventually(t, "restart continuation run:2 active", func() (ok bool) {
+			m := a.member()
+			m.locked(func() { ok = m.latest(isAtWork) == "run:2" })
+			return ok
+		})
+		m := a.member()
+		m.locked(func() {
+			if !m.isApart(m.Chats[1], "run:2") {
+				t.Fatal("isApart = false during board restart continuation run:2, want true")
+			}
+		})
+
+		// Second board message arrives while continuation run:2 is working -> must queue as run:3, not steer.
+		a.comments("second card comment")
+		if last := a.server.last(); last["deliveryIntent"] == "auto" {
+			t.Fatalf("second board message steered into continuation run:2: %v", last)
+		}
+
+		// Continuation run:2 finishes with card 1's answer, then queued run:3 answers card 2.
+		a.server.set(func() {
+			a.server.turns[1].status = "completed"
+			a.server.add(
+				says("run:2", "Answer to card 1"),
+				`run.updated {"id":"run:2","ordinal":2,"status":"completed","restartContinuationOfRunId":"run:1"}`,
+			)
+			a.server.startNext()
+		})
+		a.told("board/12: Answer to card 1 (to 1)")
+
+		a.ends("Answer to card 2")
+		a.told("board/12: Answer to card 1 (to 1)", "board/12: Answer to card 2 (to 2)")
+	})
+
+	t.Run("usage-limit continuation and background-woken run set isApart for same board", func(t *testing.T) {
+		m := aMember(t)
+		m.Sequence = 1
+		m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), board(12)}) })
+		m.working.Wait()
+		b := m.Chats[1]
+		msg1 := messagePrefix + "msg1" + chatMark(b.Route)
+
+		play(t, m.conversation, made(
+			runIs("run:1", 1, "failed", msg1),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msg1),
+			`run.updated {"id":"run:2","ordinal":2,"status":"running","usageLimitContinuationOfRunId":"run:1"}`,
+		))
+		if !m.isApart(b, "run:2") {
+			t.Error("isApart = false for usage-limit continuation of board turn, want true")
+		}
+
+		play(t, m.conversation, made(
+			`run.updated {"id":"run:2","ordinal":2,"status":"completed","usageLimitContinuationOfRunId":"run:1"}`,
+			`run.updated {"id":"run:3","ordinal":3,"status":"running","userMessageId":"agent:1"}`,
+			`message.updated {"id":"agent:1","runId":"run:3","createdBy":"agent","notification":{"source":{"kind":"background_task"},"sourceRunId":"run:1"}}`,
+		))
+		if !m.isApart(b, "run:3") {
+			t.Error("isApart = false for background-woken run of board turn, want true")
+		}
+	})
+}

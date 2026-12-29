@@ -1416,43 +1416,639 @@ func TestAnAgentThatAsksNothingOnAutoIsSupervised(t *testing.T) {
 	}
 }
 
-// T3 asks before each of C3's tools there, so the answer is to come as plain text.
+// T3 asks before each of C3's tools on stricter modes, so Antigravity gets askedForTools on Auto,
+// uses Claude-style reply without askedForTools on Full access, refreshes its sheet when crossing
+// between Auto and Full access, and every agent gets CrispProtocol.
 func TestAntigravityIsToldToAnswerWithoutTheTool(t *testing.T) {
 	server, chat, adapter := connectedChat(t)
 	server.set(func() {
 		server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"agy","driver":"antigravity"}`
 	})
+	crispJSON := strings.Trim(asJSON(crispForChat), `"`)
+	chat.set(func() { chat.access = ipc.FullAccessKeep })
 	chat.push(message(1, "one"))
-	if texts := waitForTexts(t, server, 1); strings.Contains(texts[0], askedForTools) {
+	if texts := waitForTexts(t, server, 1); strings.Contains(texts[0], askedForTools) || !strings.Contains(texts[0], crispJSON) {
 		t.Errorf("Claude gets %q", texts[0])
 	}
 	server.tell(inT3("auto", "agy"))
-	waitForThread(t, adapter, "Antigravity", func(thread t3.Thread) bool { return thread.ModelSelection.InstanceID == "agy" })
+	waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+		return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+	})
 	chat.push(message(2, "two"))
-	if texts := waitForTexts(t, server, 2); !strings.Contains(texts[1], askedForTools) {
-		t.Errorf("Antigravity gets %q", texts[1])
+	if texts := waitForTexts(t, server, 2); !strings.Contains(texts[1], askedForTools) || !strings.Contains(texts[1], crispJSON) {
+		t.Errorf("Antigravity on auto gets %q", texts[1])
+	}
+	server.tell(inT3("full-access", "agy"))
+	waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+		return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+	})
+	chat.push(message(3, "three"))
+	if texts := waitForTexts(t, server, 3); strings.Contains(texts[2], askedForTools) || !strings.Contains(texts[2], crispJSON) {
+		t.Errorf("Antigravity on full-access gets %q", texts[2])
+	}
+	// Back to auto refreshes the sheet again with askedForTools.
+	server.tell(inT3("auto", "agy"))
+	waitForThread(t, adapter, "Antigravity back on auto", func(thread t3.Thread) bool {
+		return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+	})
+	chat.push(message(4, "four"))
+	if texts := waitForTexts(t, server, 4); !strings.Contains(texts[3], askedForTools) || !strings.Contains(texts[3], crispJSON) {
+		t.Errorf("Antigravity back on auto gets %q", texts[3])
 	}
 }
 
-// It uses the tool for a file and says the rest as its last message.
-func TestAntigravitysLastMessageComesAfterAFileToo(t *testing.T) {
-	for driver, want := range map[string][]string{"antigravity": {"It says 42."}, "claudeAgent": nil} {
-		server, chat, adapter := connectedChat(t)
-		server.waitsForAnswers()
-		chat.push(message(1, "send me the report"))
-		waitForTexts(t, server, 1)
-		id := server.last()["messageId"].(string)
-		run := func(status string) string {
-			return fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":%q,"userMessageId":%q,"providerThreadId":"p"}`, status, id)
+// Upgraded full-access Antigravity threads (whose persisted state predates SheetReply, so SheetReply=="")
+// must refresh their sheet once to drop the old askedForTools rule, then stop resending it.
+func TestUpgradedFullAccessAntigravityRefreshesSheet(t *testing.T) {
+	stateDir := t.TempDir()
+	server, chat := newFakeT3(), newFakeBroker(t)
+	server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+	server.tell(inT3("full-access", "agy"))
+	chat.access = ipc.FullAccessKeep
+
+	// Persist pre-upgrade state: NeedsSheet=false, Agent="agy", SheetReply="".
+	store, err := openStore(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.thread(threadID)
+	st.Sequence = 1
+	c := newChatState(routeID(alpha()))
+	c.NeedsSheet, c.Agent, c.SheetReply = false, "agy", ""
+	st.Chats = []*chatState{c}
+	if err := store.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := startAdapter(t, server, stateDir)
+	waitForThread(t, adapter, "full-access agy", func(thread t3.Thread) bool {
+		return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+	})
+	crispJSON := strings.Trim(asJSON(crispForChat), `"`)
+
+	chat.push(message(1, "after upgrade"))
+	texts := waitForTexts(t, server, 1)
+	if !strings.Contains(texts[0], `"rules"`) || strings.Contains(texts[0], askedForTools) || !strings.Contains(texts[0], crispJSON) {
+		t.Fatalf("upgraded full-access Antigravity message 1 = %q, want refreshed sheet without askedForTools", texts[0])
+	}
+	adapter.members[threadID].locked(func() {
+		if got := adapter.members[threadID].chat().SheetReply; got != sheetReplyDirect {
+			t.Errorf("SheetReply after upgrade refresh = %q, want %q", got, sheetReplyDirect)
 		}
-		server.tell(`provider-thread.updated {"id":"p","driver":"`+driver+`"}`, run("running"))
+	})
+
+	chat.push(message(2, "second message"))
+	texts = waitForTexts(t, server, 2)
+	if strings.Contains(texts[1], `"rules"`) {
+		t.Errorf("second message resent sheet unnecessarily: %q", texts[1])
+	}
+}
+
+// If a message dispatch is in doubt (ErrLost) and the mode changes before retry, the retry uses
+// effectiveSheet ("asked" wins over "direct") for both the retry's sheet text and recorded SheetReply/RunSheet.
+func TestRetryKeepsTryingSheetModeAcrossModeChange(t *testing.T) {
+	t.Run("auto to full-access retry keeps asked sheet text and SheetReply consistent", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+
+		// First attempt of message 1 fails in doubt after chat.Trying stores SheetReply="asked".
+		var firstLost atomic.Bool
+		server.refuses(func(cmd map[string]any) error {
+			if cmd["type"] == "message.dispatch" && !firstLost.Swap(true) {
+				return t3.ErrLost
+			}
+			return nil
+		})
+		chat.push(message(1, "in doubt"))
+		eventually(t, "Trying recorded with asked", func() (ok bool) {
+			adapter.members[threadID].locked(func() {
+				if tr := adapter.members[threadID].chat().Trying; tr != nil && tr.SheetReply == sheetReplyAsked {
+					ok = true
+				}
+			})
+			return ok
+		})
+
+		// Mode switches to full-access before the retry lands.
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+			return thread.RuntimeMode == "full-access"
+		})
+		texts := waitForTexts(t, server, 1)
+		if !strings.Contains(texts[0], askedForTools) {
+			t.Errorf("auto->full retry text did not match asked SheetReply: %q", texts[0])
+		}
+
+		// Retry landed conservatively recording Trying's "asked", so message 2 refreshes to "direct".
+		adapter.members[threadID].locked(func() {
+			if got := adapter.members[threadID].chat().SheetReply; got != sheetReplyAsked {
+				t.Errorf("SheetReply after mid-retry mode switch = %q, want %q", got, sheetReplyAsked)
+			}
+		})
+		chat.push(message(2, "next on full-access"))
+		texts = waitForTexts(t, server, 2)
+		if !strings.Contains(texts[1], `"rules"`) || strings.Contains(texts[1], askedForTools) {
+			t.Errorf("message 2 did not refresh sheet to direct: %q", texts[1])
+		}
+	})
+
+	t.Run("full-access to auto retry upgrades sheet and RunSheet to asked and delivers closing answer", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+		})
+
+		var firstLost atomic.Bool
+		server.refuses(func(cmd map[string]any) error {
+			if cmd["type"] == "message.dispatch" && !firstLost.Swap(true) {
+				return t3.ErrLost
+			}
+			return nil
+		})
+		chat.push(message(1, "in doubt on full"))
+		eventually(t, "Trying recorded with direct", func() (ok bool) {
+			adapter.members[threadID].locked(func() {
+				if tr := adapter.members[threadID].chat().Trying; tr != nil && tr.SheetReply == sheetReplyDirect {
+					ok = true
+				}
+			})
+			return ok
+		})
+
+		// Mode drops to auto before retry lands.
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.RuntimeMode == "auto"
+		})
+		texts := waitForTexts(t, server, 1)
+		if !strings.Contains(texts[0], askedForTools) {
+			t.Fatalf("full->auto retry text lacked askedForTools: %q", texts[0])
+		}
+		msg1 := server.last()["messageId"].(string)
+		adapter.members[threadID].locked(func() {
+			if got := adapter.members[threadID].chat().SheetReply; got != sheetReplyAsked {
+				t.Errorf("SheetReply after full->auto retry = %q, want %q", got, sheetReplyAsked)
+			}
+			if got := adapter.members[threadID].RunSheet[msg1]; got != sheetReplyAsked {
+				t.Errorf("RunSheet[%s] after full->auto retry = %q, want %q", msg1, got, sheetReplyAsked)
+			}
+		})
+
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
 		settle()
-		if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
 			t.Fatal(err)
 		}
-		server.tell(says("run:1", "It says 42."), run("completed"))
+		server.tell(
+			says("run:1", "The full answer is 42."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		waitForChat(t, chat, "The full answer is 42.")
+	})
+
+	t.Run("antigravity auto to claude retry does not carry askedForTools", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"},{"instanceId":"claude","driver":"claudeAgent"}`
+		})
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+		failed := false
+		server.refuses(func(command map[string]any) error {
+			if command["type"] == "message.dispatch" && !failed {
+				failed = true
+				return errors.New("lost connection")
+			}
+			return nil
+		})
+		chat.push(message(1, "in doubt on agy"))
+		eventually(t, "Trying recorded with asked", func() (ok bool) {
+			adapter.members[threadID].locked(func() {
+				if tr := adapter.members[threadID].chat().Trying; tr != nil && tr.SheetReply == sheetReplyAsked {
+					ok = true
+				}
+			})
+			return ok
+		})
+
+		server.tell(inT3("auto", "claude"))
+		waitForThread(t, adapter, "Claude on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "claude"
+		})
+		texts := waitForTexts(t, server, 1)
+		if strings.Contains(texts[0], askedForTools) {
+			t.Fatalf("agy->claude retry wrongly carried askedForTools: %q", texts[0])
+		}
+		adapter.members[threadID].locked(func() {
+			if got := adapter.members[threadID].chat().SheetReply; got != sheetReplyDirect {
+				t.Errorf("SheetReply after agy->claude retry = %q, want %q", got, sheetReplyDirect)
+			}
+		})
+	})
+}
+
+// When Antigravity was given askedForTools (auto/supervised), a user-approved tool reply with buttons or a
+// non-project file must NOT suppress Antigravity's closing answer — including across mid-run mode switches
+// and adapter restarts. On full-access (direct sheet), a text reply suppresses closing notes even if the
+// mode lowers to auto mid-run.
+func TestAntigravityAskedModeKeepsClosingAnswerAfterToolReply(t *testing.T) {
+	t.Run("auto mode delivers closing answer after approved text+buttons reply", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+		chat.push(message(1, "run the check"))
+		waitForTexts(t, server, 1)
+		id := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, id),
+		)
 		settle()
-		waitForChat(t, chat, want...)
+		// Antigravity sends a reply with text+buttons (allowed by user), then writes its final answer.
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "The full answer is 42."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, id),
+		)
+		waitForChat(t, chat, "The full answer is 42.")
+	})
+
+	t.Run("mid-run switch auto to full-access with queued message still delivers run:1 closing answer", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+		chat.push(message(1, "first on auto"))
+		waitForTexts(t, server, 1)
+		msg1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		settle()
+
+		// Switch to full-access mid-run and queue msg 2 (which updates chat.SheetReply to "direct").
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
+		chat.push(message(2, "second on full-access"))
+		waitForTexts(t, server, 2)
+		msg2 := server.last()["messageId"].(string)
+		server.tell(fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"queued","userMessageId":%q,"providerThreadId":"p"}`, msg2))
+		settle()
+
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "The full answer is 42."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		waitForChat(t, chat, "The full answer is 42.")
+
+		// Now run:2 runs on full-access ("direct"): a text reply suppresses its closing status line.
+		server.tell(fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg2))
+		settle()
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:2", "Replied on Telegram."),
+			fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg2),
+		)
+		settle()
+		waitForChat(t, chat, "The full answer is 42.")
+	})
+
+	t.Run("mid-run switch full-access to auto still suppresses run:1 closing note", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+		})
+		chat.push(message(1, "first on full-access"))
+		waitForTexts(t, server, 1)
+		msg1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		settle()
+
+		// Lower to auto mid-run and queue msg 2 (which updates chat.SheetReply to "asked").
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool { return thread.RuntimeMode == "auto" })
+		chat.push(message(2, "second on auto"))
+		waitForTexts(t, server, 2)
+		msg2 := server.last()["messageId"].(string)
+		server.tell(fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"queued","userMessageId":%q,"providerThreadId":"p"}`, msg2))
+		settle()
+
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "Replied on Telegram."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		settle()
+		waitForChat(t, chat)
+	})
+
+	t.Run("persisted RunSheet survives adapter restart mid-run", func(t *testing.T) {
+		stateDir := t.TempDir()
+		server, chat := newFakeT3(), newFakeBroker(t)
+		server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		server.waitsForAnswers()
+		server.tell(inT3("auto", "agy"))
+
+		a1 := startAdapter(t, server, stateDir)
+		waitForThread(t, a1, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+		chat.push(message(1, "before restart"))
+		waitForTexts(t, server, 1)
+		msg1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		eventually(t, "RunSheet persisted for run:1", func() (ok bool) {
+			a1.members[threadID].locked(func() { ok = a1.members[threadID].RunSheet["run:1"] == sheetReplyAsked })
+			return ok
+		})
+		a1.stop()
+
+		// Restart adapter on the same stateDir, switch to full-access, approve a reply, and complete run:1.
+		a2 := startAdapter(t, server, stateDir)
+		waitForThread(t, a2, "restarted", func(thread t3.Thread) bool { return thread.ModelSelection.InstanceID == "agy" })
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, a2, "switched to full-access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
+		if err := toolsOf(t, a2).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "The full answer is 42."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		waitForChat(t, chat, "The full answer is 42.")
+	})
+
+	t.Run("background-woken run after full to auto drop delivers closing answer after approved reply", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+		})
+
+		// Run 1 starts on full-access ("direct") and finishes while leaving background work behind.
+		chat.push(message(1, "start background job"))
+		waitForTexts(t, server, 1)
+		msg1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msg1),
+		)
+		settle()
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "Started."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+		)
+		settle()
+
+		// Mode drops to auto and a chat message delivers askedForTools (chat.SheetReply = "asked").
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool { return thread.RuntimeMode == "auto" })
+		chat.push(message(2, "status check on auto"))
+		texts := waitForTexts(t, server, 2)
+		if !strings.Contains(texts[1], askedForTools) {
+			t.Fatalf("message 2 on auto lacked askedForTools: %q", texts[1])
+		}
+		msg2 := server.last()["messageId"].(string)
+		server.tell(
+			fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg2),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:2","createdBy":"user"}`, msg2),
+			says("run:2", "Still running."),
+			fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, msg2),
+		)
+		waitForChat(t, chat, "Still running.")
+
+		// Background work from direct run:1 now wakes run:3 while chat.SheetReply is "asked".
+		server.tell(
+			`run.updated {"id":"run:3","ordinal":3,"status":"running","userMessageId":"agent:1","providerThreadId":"p"}`,
+			`message.updated {"id":"agent:1","runId":"run:3","createdBy":"agent","notification":{"source":{"kind":"background_task"},"sourceRunId":"run:1"}}`,
+		)
+		eventually(t, "run:3 recorded as asked", func() (ok bool) {
+			adapter.members[threadID].locked(func() { ok = adapter.members[threadID].RunSheet["run:3"] == sheetReplyAsked })
+			return ok
+		})
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:3", "Background result is 42."),
+			`run.updated {"id":"run:3","ordinal":3,"status":"completed","userMessageId":"agent:1","providerThreadId":"p"}`,
+		)
+		waitForChat(t, chat, "Still running.", "Background result is 42.")
+	})
+
+	t.Run("asked message steered into direct restart continuation upgrades RunSheet and delivers closing answer", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() {
+			server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+		})
+		server.waitsForAnswers()
+		chat.set(func() { chat.access = ipc.FullAccessKeep })
+		server.tell(inT3("full-access", "agy"))
+		waitForThread(t, adapter, "Antigravity on full-access", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "full-access"
+		})
+
+		chat.push(message(1, "first on full"))
+		waitForTexts(t, server, 1)
+		msg1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+			fmt.Sprintf(`message.updated {"id":%q,"runId":"run:1","createdBy":"user"}`, msg1),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"cancelled","userMessageId":%q,"providerThreadId":"p"}`, msg1),
+			`run.updated {"id":"run:2","ordinal":2,"status":"running","restartContinuationOfRunId":"run:1","providerThreadId":"p"}`,
+		)
+		eventually(t, "continuation run:2 recorded as direct", func() (ok bool) {
+			adapter.members[threadID].locked(func() { ok = adapter.members[threadID].RunSheet["run:2"] == sheetReplyDirect })
+			return ok
+		})
+
+		// Mode drops to auto and msg 2 (with askedForTools) is steered into continuation run:2.
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool { return thread.RuntimeMode == "auto" })
+		chat.push(message(2, "follow-up on auto"))
+		texts := waitForTexts(t, server, 2)
+		if !strings.Contains(texts[1], askedForTools) {
+			t.Fatalf("message 2 on auto lacked askedForTools: %q", texts[1])
+		}
+		msg2 := server.last()["messageId"].(string)
+		server.tell(fmt.Sprintf(`message.updated {"id":%q,"runId":"run:2","createdBy":"user"}`, msg2))
+		eventually(t, "continuation run:2 upgraded to asked", func() (ok bool) {
+			adapter.members[threadID].locked(func() { ok = adapter.members[threadID].RunSheet["run:2"] == sheetReplyAsked })
+			return ok
+		})
+
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:2", "The full answer is 42."),
+			`run.updated {"id":"run:2","ordinal":2,"status":"completed","restartContinuationOfRunId":"run:1","providerThreadId":"p"}`,
+		)
+		waitForChat(t, chat, "The full answer is 42.")
+	})
+}
+
+// A media-only reply (empty text, no captions) followed by empty closing text must stay silent
+// (no "Done, without an answer."), while a media-only reply followed by real closing text still delivers it.
+func TestMediaOnlyReplyWithEmptyClosingTextStaysSilent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		instance string
+		driver   string
+		mode     string
+		closing  string
+		want     []string
+	}{
+		"claude media-only + empty closing stays silent":            {"claude", "claudeAgent", "auto", "", nil},
+		"claude media-only + real closing delivers text":            {"claude", "claudeAgent", "auto", "It says 42.", []string{"It says 42."}},
+		"antigravity full-access media-only + empty closing silent": {"agy", "antigravity", "full-access", "", nil},
+		"antigravity auto media-only + empty closing silent":        {"agy", "antigravity", "auto", "", nil},
+		"antigravity auto media-only + real closing delivers text":  {"agy", "antigravity", "auto", "It says 42.", []string{"It says 42."}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, chat, adapter := connectedChat(t)
+			server.set(func() {
+				server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"agy","driver":"antigravity"}`
+			})
+			server.waitsForAnswers()
+			chat.set(func() { chat.access = ipc.FullAccessKeep })
+			server.tell(inT3(tc.mode, tc.instance))
+			waitForThread(t, adapter, tc.instance+" "+tc.mode, func(thread t3.Thread) bool {
+				return thread.ModelSelection.InstanceID == tc.instance && thread.RuntimeMode == tc.mode
+			})
+			chat.push(message(1, "send me the file"))
+			waitForTexts(t, server, 1)
+			id := server.last()["messageId"].(string)
+			run := func(status string) string {
+				return fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":%q,"userMessageId":%q,"providerThreadId":"p"}`, status, id)
+			}
+			server.tell(`provider-thread.updated {"id":"p","driver":"`+tc.driver+`"}`, run("running"))
+			settle()
+			if err := toolsOf(t, adapter).Replying(routeID(alpha()), false)(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.closing != "" {
+				server.tell(says("run:1", tc.closing))
+			}
+			server.tell(run("completed"))
+			settle()
+			waitForChat(t, chat, tc.want...)
+		})
+	}
+}
+
+// A media-only reply (empty text) still lets the agent's text answer pass on, while a text reply
+// suppresses duplicate mirroring of T3 closing text for Antigravity on full-access just like Claude
+// (while still delivering trailing [📎 ...] project files).
+func TestAntigravitysLastMessageComesAfterAFileToo(t *testing.T) {
+	for name, tc := range map[string]struct {
+		instance string
+		driver   string
+		mode     string
+		hasText  bool
+		closing  string
+		want     []string
+	}{
+		"antigravity media-only reply still forwards text":        {"agy", "antigravity", "full-access", false, "It says 42.", []string{"It says 42."}},
+		"antigravity text reply suppresses closing note":          {"agy", "antigravity", "full-access", true, "Replied on Telegram.", nil},
+		"claude text reply suppresses closing note":               {"claude", "claudeAgent", "auto", true, "Replied on Telegram.", nil},
+		"claude media-only reply still forwards text":             {"claude", "claudeAgent", "auto", false, "It says 42.", []string{"It says 42."}},
+		"antigravity text reply still delivers trailing [📎] file": {"agy", "antigravity", "full-access", true, "Replied.\n[📎 a.pdf](/work/a.pdf)", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := folderWith(t, "a.pdf")
+			closing := strings.ReplaceAll(tc.closing, "/work/a.pdf", filepath.Join(folder, "a.pdf"))
+			server, chat, adapter := connectedChat(t)
+			server.set(func() {
+				server.folder = folder
+				server.providers = `{"instanceId":"claude","driver":"claudeAgent"},{"instanceId":"agy","driver":"antigravity"}`
+			})
+			server.waitsForAnswers()
+			chat.set(func() { chat.access = ipc.FullAccessKeep })
+			server.tell(inT3(tc.mode, tc.instance))
+			waitForThread(t, adapter, tc.instance+" "+tc.mode, func(thread t3.Thread) bool {
+				return thread.ModelSelection.InstanceID == tc.instance && thread.RuntimeMode == tc.mode
+			})
+			chat.push(message(1, "send me the report"))
+			waitForTexts(t, server, 1)
+			id := server.last()["messageId"].(string)
+			run := func(status string) string {
+				return fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":%q,"userMessageId":%q,"providerThreadId":"p"}`, status, id)
+			}
+			server.tell(`provider-thread.updated {"id":"p","driver":"`+tc.driver+`"}`, run("running"))
+			settle()
+			if err := toolsOf(t, adapter).Replying(routeID(alpha()), tc.hasText)(); err != nil {
+				t.Fatal(err)
+			}
+			server.tell(says("run:1", closing), run("completed"))
+			settle()
+			want := tc.want
+			if strings.Contains(tc.closing, "[📎 a.pdf]") {
+				want = []string{"📎 a.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": filepath.Join(folder, "a.pdf")}})}
+			}
+			waitForChat(t, chat, want...)
+		})
 	}
 }
 
@@ -2098,7 +2694,7 @@ func TestAReplyOrAnAnswerCountsAtOnce(t *testing.T) {
 	if isChat, _ := isChatsTurn(thread); !isChat {
 		t.Error("the chat answered its question, and it isn't the chat's")
 	}
-	if err := thread.Replying(routeID(alpha()))(); err != nil {
+	if err := thread.Replying(routeID(alpha()), true)(); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := openStore(filepath.Dir(adapter.store.path))
@@ -2214,7 +2810,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	first := server.last()["messageId"].(string)
 	server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
+	if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(2, "two"))
@@ -2230,7 +2826,7 @@ func TestAMessageThatCrossesTheEndOfAnAnsweredRunRepeatsNothing(t *testing.T) {
 	third := server.last()["messageId"].(string)
 	server.tell(runIs("run:102", 102, "running", third), `message.updated {"id":"`+third+`","runId":"run:102","createdBy":"user"}`)
 	settle()
-	if err := toolsOf(t, adapter).Replying(routeID(alpha()))(); err != nil {
+	if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
 		t.Fatal(err)
 	}
 	chat.push(message(4, "and this"))
@@ -2276,7 +2872,7 @@ func TestAReplyAnswersOnlyWhatTheAgentHad(t *testing.T) {
 			for _, step := range strings.Fields(test.steps) {
 				switch step {
 				case "reply":
-					accepted := served{m}.Replying(m.Chats[0].Route)
+					accepted := served{m}.Replying(m.Chats[0].Route, true)
 					play(t, m.conversation, made(`turn-item.updated {"id":"tool","type":"dynamic_tool","runId":"run:1","status":"completed","ordinal":30,"toolName":"c3_t3.reply"}`))
 					if err := accepted(); err != nil {
 						t.Fatal(err)
@@ -2329,12 +2925,12 @@ func TestAMessageAfterTheClosingWordsRepeatsNothing(t *testing.T) {
 			first := server.last()["messageId"].(string)
 			server.tell(runIs("run:100", 100, "running", first), `message.updated {"id":"`+first+`","runId":"run:100","createdBy":"user"}`)
 			waitForEvents(t, server, adapter)
-			accepted := toolsOf(t, adapter).Replying(routeID(alpha()))
+			accepted := toolsOf(t, adapter).Replying(routeID(alpha()), true)
 			server.tell(put("one", "user_message", "run:100", 10, `"messageId":"`+first+`"`),
 				put("tool", "dynamic_tool", "run:100", 20, `"toolName":"mcp__c3_t3__reply"`))
 			waitForEvents(t, server, adapter)
 			if !test.isEarly {
-				accepted = toolsOf(t, adapter).Replying(routeID(alpha()))
+				accepted = toolsOf(t, adapter).Replying(routeID(alpha()), true)
 			}
 			if err := accepted(); err != nil {
 				t.Fatal(err)

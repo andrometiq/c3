@@ -583,8 +583,10 @@ func TestWhichReportsAreKept(t *testing.T) {
 
 func TestTheAgentKnowsWhatCanBeAllowed(t *testing.T) {
 	for _, driver := range []string{"claudeAgent", "codex", "antigravity", "acpRegistry"} {
-		if text := sheet(guidance(c3types.Capabilities{}), driver, true); !strings.HasPrefix(text, mayAsk) {
-			t.Errorf("%s: %s", driver, text)
+		for _, runtimeMode := range []string{"auto", fullMode} {
+			if text := sheet(guidance(c3types.Capabilities{}), driver, runtimeMode, true, false); !strings.HasPrefix(text, mayAsk) {
+				t.Errorf("%s (%s): %s", driver, runtimeMode, text)
+			}
 		}
 	}
 }

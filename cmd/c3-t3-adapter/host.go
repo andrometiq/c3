@@ -159,7 +159,7 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	})
 }
 
-func (s served) Replying(route string) func() error {
+func (s served) Replying(route string, hasText bool) func() error {
 	s.m.hasTools.Store(true)
 	s.m.tellWork()
 	answered := map[*chatState]string{} // by a reply that goes there, also for another chat; the last message of each
@@ -182,8 +182,11 @@ func (s served) Replying(route string) func() error {
 				if !s.m.has(chat) {
 					continue
 				}
-				if chat.Replied, chat.RepliedAt, s.m.isChanged = run, last, true; chat.Pending == pending {
-					chat.Pending = ""
+				chat.SpokeRun, s.m.isChanged = run, true
+				if hasText {
+					if chat.Replied, chat.RepliedAt = run, last; chat.Pending == pending {
+						chat.Pending = ""
+					}
 				}
 			}
 		})

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Andrometiq/c3/internal/c3dir"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
@@ -42,7 +43,7 @@ const (
 	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came or while the thread slept; it goes in afterwards. To answer, tap an option or write again."
 
 	whyDenied    = "The user tapped Deny in chat"
-	whyOwn       = "The user would have to allow this in T3. Write what you wanted to say here, as your last message: C3 passes it on to the chat."
+	whyOwn       = "The user would have to allow this in T3. Write a short, crisp reply here as your last message: C3 passes it on to the chat."
 	whyOwnFile   = "The user would have to allow this in T3. Write your reply here as your last message (put any captions in the message text), and end it with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file: C3 sends project files to the chat without asking."
 	whyOvertaken = "The user wrote a message in the chat instead of approving this"
 )
@@ -163,6 +164,7 @@ func (m *member) showCards() {
 					m.calls[c.about()] = underWay
 					m.ownRefused[c.item.RunID]++
 					m.ownRefusedReq[c.about()] = true
+					m.setRunSheet(c.item.RunID, sheetReplyAsked)
 					m.working.Go(func() { m.refuseOwn(chat, c) })
 				}
 				continue
@@ -252,6 +254,7 @@ func (m *member) withoutCards(now time.Time) {
 			m.calls[id] = underWay
 			m.ownRefused[item.RunID]++
 			m.ownRefusedReq[id] = true
+			m.setRunSheet(item.RunID, sheetReplyAsked)
 			m.working.Go(func() { m.refuseOwn(chat, card{item: item, own: why}) })
 		case m.hasWaited(id, tellWithin*m.delay, now):
 			m.once(chat, "notice:"+id, outgoing{Text: waitsText, IsNotice: true})
@@ -444,10 +447,11 @@ func shellCommand(item t3.TurnItem) (command string) {
 
 // canDoWithout returns the feedback with which C3 declines an approval when Antigravity asks for a tool of C3's
 // that it can do without, or "" when the user should decide it. For plain text, Antigravity can write its words as
-// its last message; for reply with project-folder files in an owner's non-guest Telegram turn, it can append
-// `[📎 name](/abs/path)` lines so C3 sends them without asking. T3 asks before every MCP tool of Antigravity's, and C3
-// must not say yes itself: T3 takes the tool's name and the request's text from what the tool is given, so another
-// server's tool can look like C3's.
+// its last message when normal mirroring delivers to the same single non-board chat; for reply with project-folder
+// files in an owner's non-guest Telegram turn, it can append `[📎 name](/abs/path)` lines so C3 sends them without
+// asking. Calls targeting a board (or another chat than mirroring would reach) are never auto-declined. T3 asks
+// before every MCP tool of Antigravity's, and C3 must not say yes itself: T3 takes the tool's name and the request's
+// text from what the tool is given, so another server's tool can look like C3's.
 func (c *conversation) canDoWithout(approval t3.TurnItem) string {
 	tool := c.behind(approval)
 	name, isOurs := strings.CutPrefix(tool.ToolName, t3.ToolServer+".") // or by its title, when agy calls it directly
@@ -461,14 +465,12 @@ func (c *conversation) canDoWithout(approval t3.TurnItem) string {
 		Truncated      any // T3 has left out what it was given
 	}
 	isRead := json.Unmarshal(tool.Input, &input) == nil
-	isAsker := slices.ContainsFunc(c.Chats, func(chat *chatState) bool {
-		return c.turnOf(chat, approval.RunID) == chatTurn && (input.Channel == "" || chat.isNamed(input.Channel))
-	})
-	if approval.NativeItemRef.Driver != "antigravity" || !isOurs || !isRead || len(input.Buttons) > 0 || input.Truncated != nil || !isAsker {
+	if approval.NativeItemRef.Driver != "antigravity" || !isOurs || !isRead || len(input.Buttons) > 0 || input.Truncated != nil {
 		return ""
 	}
 	if len(input.Media) == 0 {
-		if slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) {
+		if slices.Contains([]string{"reply", "ask", "poll", "react", "edit_message"}, name) &&
+			c.canMirrorPlainReply(approval.RunID, input.Channel) {
 			return whyOwn
 		}
 		return ""
@@ -477,6 +479,43 @@ func (c *conversation) canDoWithout(approval t3.TurnItem) string {
 		return whyOwnFile
 	}
 	return ""
+}
+
+// canMirrorPlainReply reports whether normal end-of-turn mirroring for run will deliver plain text to the exact
+// single non-board chat that channelName targets. Board replies (which need reply_to=N per part), multi-chat runs,
+// mismatched output redirections, muted/lost/leaving chats, mixed turns, and shared guest turns return false so
+// C3 never auto-declines a tool call whose work mirroring cannot faithfully replace.
+func (c *conversation) canMirrorPlainReply(run, channelName string) bool {
+	if c.isMuted {
+		return false
+	}
+	trimmed := strings.TrimSpace(channelName)
+	lower := strings.ToLower(trimmed)
+	if lower == channel.BoardChannelName || strings.HasPrefix(lower, channel.BoardSelectorPrefix) {
+		return false
+	}
+	var target *chatState
+	for _, chat := range c.Chats {
+		turn := c.turnOf(chat, run)
+		if turn == deskTurn {
+			continue
+		}
+		if turn != chatTurn || chat.isBoard() || c.isLost(chat, run) || c.isReplied(chat, run) {
+			return false
+		}
+		to := c.target(chat, run)
+		if to.isBoard() || to.isLeaving || to.HasGuests && c.isShared(chat, run) {
+			return false
+		}
+		if target != nil && target != to {
+			return false
+		}
+		target = to
+	}
+	if target == nil {
+		return false
+	}
+	return trimmed == "" || target.isNamed(trimmed)
 }
 
 // canSendOwnFiles says whether every item in a reply call's media array can go out without a tap via
@@ -500,7 +539,7 @@ func (c *conversation) canSendOwnFiles(run, channel string, media []json.RawMess
 		if turn == deskTurn {
 			continue
 		}
-		if turn != chatTurn || c.isLost(chat, run) {
+		if turn != chatTurn || c.isLost(chat, run) || c.isReplied(chat, run) {
 			return false
 		}
 		to := c.target(chat, run)

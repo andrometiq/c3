@@ -624,7 +624,7 @@ func TestNothingIsDoneForALostChat(t *testing.T) {
 	m, route := adapter.members[threadID], alpha()
 	lost := m.chat()
 	m.locked(func() { lost.Pending = "c3:msg:x" })
-	accepted := served{m}.Replying(routeID(alpha()))
+	accepted := served{m}.Replying(routeID(alpha()), true)
 	m.setRoute(nil, nil)
 	server.set(func() { server.setMode("full-access") })
 	waitForThread(t, adapter, "full access", func(thread t3.Thread) bool { return thread.RuntimeMode == "full-access" })
@@ -726,6 +726,17 @@ func TestWhichMessageCameTooLate(t *testing.T) {
 	if delete(m.messages, "other"); !m.isTooLate(chat, "run:1") {
 		t.Error("a reply after its last message doesn't count")
 	}
+	// Antigravity's Run mcp_c3_t3_reply counts when it carries text or a media caption, and not for bare media-only.
+	m.items["reply"] = t3.TurnItem{ID: "reply", RunID: "run:1", Type: "dynamic_tool", Status: "completed", Ordinal: 35, ToolName: "Run mcp_c3_t3_reply",
+		Input: json.RawMessage(`{"text":"","media":[{"path":"/tmp/a.pdf"}]}`)}
+	if m.isTooLate(chat, "run:1") {
+		t.Error("bare media-only Antigravity reply should not count as replied in isTooLate")
+	}
+	m.items["reply"] = t3.TurnItem{ID: "reply", RunID: "run:1", Type: "dynamic_tool", Status: "completed", Ordinal: 35, ToolName: "Run mcp_c3_t3_reply",
+		Input: json.RawMessage(`{"text":"","media":[{"path":"/tmp/a.png","caption":"The chart"}]}`)}
+	if !m.isTooLate(chat, "run:1") {
+		t.Error("captioned Antigravity Run mcp_c3_t3_reply should count in isTooLate")
+	}
 	if chat.Replied = "run:0"; m.isTooLate(chat, "run:1") {
 		t.Error("a reply in another run counts")
 	}
@@ -738,7 +749,7 @@ func TestAReplyCountsForTheRunThatMadeIt(t *testing.T) {
 	waitForTexts(t, server, 1)
 	run := func() (run string) { m.locked(func() { run = m.currentRun() }); return run }
 	eventually(t, "the first run", func() bool { return run() != "" })
-	first, accepted := run(), served{m}.Replying(routeID(alpha()))
+	first, accepted := run(), served{m}.Replying(routeID(alpha()), true)
 	server.answer("ONE")
 	chat.push(message(2, "two"))
 	waitForTexts(t, server, 2)
@@ -957,7 +968,7 @@ func TestWhatIsOnlyForTelegram(t *testing.T) {
 func TestWhoAsksInAThreadWithSeveralChats(t *testing.T) {
 	m := aMember(t)
 	thread := served{m}
-	if now := thread.Talk(); len(now.Chats) != 0 || now.IsByOperator || thread.Replying("")() != nil {
+	if now := thread.Talk(); len(now.Chats) != 0 || now.IsByOperator || thread.Replying("", true)() != nil {
 		t.Error("a thread without a chat speaks to one")
 	}
 	m.locked(func() { m.syncChats([]ipc.RouteRef{alpha(), webChat(), board(12)}) })
@@ -969,7 +980,7 @@ func TestWhoAsksInAThreadWithSeveralChats(t *testing.T) {
 	}
 	telegram, onBoard := m.Chats[0], m.Chats[2]
 	onBoard.Pending = sent
-	note := thread.Replying("board/12")
+	note := thread.Replying("board/12", true)
 	m.items["item:6"] = t3.TurnItem{ID: "item:6", RunID: "run:1", Type: "user_message", MessageID: messagePrefix + "y" + chatMark("board/12"), Ordinal: 6} // while the reply was sent
 	if err := note(); err != nil || onBoard.Replied != "run:1" || onBoard.RepliedAt != 5 || onBoard.Pending != "" || telegram.Replied != "" {
 		t.Errorf("%v: the reply counts as %+v on the board, %+v in the topic", err, onBoard, telegram)

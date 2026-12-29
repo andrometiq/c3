@@ -267,7 +267,7 @@ func (c *conversation) noteTakenBack() {
 	}
 	c.TakenBack, c.Anew, c.isChanged = count, time.Time{}, true
 	for _, chat := range c.Chats {
-		chat.NeedsSheet, chat.Sheet = true, ""
+		chat.NeedsSheet, chat.Sheet, chat.SheetReply = true, "", ""
 	}
 }
 
@@ -350,10 +350,18 @@ func (c *conversation) boundTo(run string) (chat *chatState, isBound bool) {
 }
 
 // isApart says whether a chat's message has to wait for a turn of its own while a run is at work, because of what
-// another chat has to do with that.
+// another chat has to do with that, or because a board already has a message in the active turn (each board message
+// addresses its own part and reply_to, so steering another into the same turn would overwrite the earlier reply).
 func (c *conversation) isApart(chat *chatState, run string) bool {
 	if !chat.isTelegram() && slices.ContainsFunc(slices.Collect(maps.Values(c.requests)), isApproval) { // the turn takes it in only once that is decided
 		return true
+	}
+	working := c.latest(isAtWork)
+	if chat.isBoard() {
+		if working != "" && c.turnOf(chat, working) != deskTurn ||
+			slices.ContainsFunc(c.unseen, chat.isOurs) {
+			return true
+		}
 	}
 	isOthers := func(message t3.Message) bool {
 		other := c.chatOfID(message.ID)
@@ -361,7 +369,7 @@ func (c *conversation) isApart(chat *chatState, run string) bool {
 	}
 	// One that T3 hasn't shown yet can be in the turn at work, or have begun one that C3 doesn't know. While another is at
 	// work, a guest's or a page's waits behind that.
-	isIdle := c.latest(isAtWork) == ""
+	isIdle := working == ""
 	return c.holds(run, isOthers, map[string]bool{}) ||
 		slices.ContainsFunc(c.unseen, func(message string) bool { return (isIdle || isOwnID(message)) && isOthers(t3.Message{ID: message}) })
 }
@@ -559,12 +567,14 @@ func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 	return found.ID
 }
 
-// isReplied says whether the agent answered the last chat message of a run itself, in this run or before a
-// restart or a usage limit cut it. A message that came later but went into another run changes nothing. A
-// reply before background work ended doesn't count: that result is still news. Nor does one from Antigravity, which
-// is told to use C3's tool only for files and to write its answer as its last message.
+// isReplied says whether the agent answered the last chat message of a run itself with a text reply (or a board
+// page publish), in this run or before a restart or a usage limit cut it. A message that came later but went into
+// another run changes nothing. A reply before background work ended doesn't count: that result is still news. A
+// media-only reply with empty text and no captions on a non-board chat is not recorded as Replied so the agent's
+// text answer still passes on. When Antigravity was given askedForTools for a non-board run, a tool reply (e.g.
+// with buttons or a non-project file) does not suppress the agent's closing answer.
 func (c *conversation) isReplied(chat *chatState, run string) bool {
-	if c.agents[c.runs[run].ProviderThreadID].Driver == "antigravity" {
+	if c.isAskedRun(chat, run) {
 		return false
 	}
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
@@ -577,6 +587,65 @@ func (c *conversation) isReplied(chat *chatState, run string) bool {
 		seen[run] = true
 	}
 	return false
+}
+
+// isAskedRun reports whether the non-board chat's agent was told askedForTools (skip `reply` and write its answer
+// as its last message) for run, so a tool reply with buttons or non-project files must not suppress closing text.
+// When in doubt across a run or its continuation chain, "asked" wins.
+func (c *conversation) isAskedRun(chat *chatState, run string) bool {
+	if chat.isBoard() {
+		return false
+	}
+	orig := run
+	sawDirect := false
+	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
+		if mode := c.RunSheet[run]; mode == sheetReplyAsked {
+			return true
+		} else if mode == sheetReplyDirect {
+			sawDirect = true
+		}
+		if msg := c.runs[run].UserMessageID; msg != "" {
+			if mode := c.RunSheet[msg]; mode == sheetReplyAsked {
+				return true
+			} else if mode == sheetReplyDirect {
+				sawDirect = true
+			}
+		}
+		for i := len(c.fromChat[run]) - 1; i >= 0; i-- {
+			if mode := c.RunSheet[c.fromChat[run][i]]; mode == sheetReplyAsked {
+				return true
+			} else if mode == sheetReplyDirect {
+				sawDirect = true
+			}
+		}
+		seen[run] = true
+	}
+	if sawDirect {
+		return false
+	}
+	if c.agents[c.runs[orig].ProviderThreadID].Driver == "antigravity" {
+		to := c.target(chat, orig)
+		return !to.isBoard() && to.SheetReply != sheetReplyDirect
+	}
+	return false
+}
+
+// isMediaOnlyReply reports whether raw is a JSON reply input with empty text, no non-empty media captions,
+// and non-empty media.
+func isMediaOnlyReply(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var input struct {
+		Text  string
+		Media []struct {
+			Caption string
+		}
+	}
+	if json.Unmarshal(raw, &input) != nil || strings.TrimSpace(input.Text) != "" || len(input.Media) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(input.Media, func(m struct{ Caption string }) bool { return strings.TrimSpace(m.Caption) != "" })
 }
 
 // isUnread says whether T3 still holds a message for a turn at work until the agent takes it. The place of its item
@@ -600,7 +669,8 @@ func (c *conversation) isTooLate(chat *chatState, run string) bool {
 	for _, item := range c.items {
 		switch {
 		case item.RunID != run:
-		case isAlone && item.Type == "dynamic_tool" && item.Status == "completed" && item.Ordinal < last && slices.Contains(toolNames("reply"), item.ToolName):
+		case isAlone && item.Type == "dynamic_tool" && item.Status == "completed" && item.Ordinal < last &&
+			isOurReplyTool(item.ToolName) && (chat.isBoard() || !isMediaOnlyReply(item.Input)):
 			replied = max(replied, item.Ordinal)
 		case item.Type != "user_message":
 		case item.MessageID == chat.Pending:
@@ -678,6 +748,10 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		if by == nil { // T3 shows the message a few events after the run
 			c.noteStarters(c.runs[id])
 		}
+		c.noteRunSheet(c.runs[id])
+	}
+	for _, run := range runs {
+		c.noteRunSheet(run)
 	}
 	for _, item := range items {
 		for _, chat := range c.Chats {
@@ -704,6 +778,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	}
 	if c.isCurrent {
 		c.pruneDeniedFiles()
+		c.pruneRunSheet()
 	}
 	c.isChanged = c.isChanged || isFirst
 }
@@ -737,6 +812,142 @@ func (c *conversation) pruneDeniedFiles() {
 		c.DeniedFiles = nil
 	}
 	if len(c.DeniedFiles) != before {
+		c.isChanged = true
+	}
+}
+
+func (c *conversation) setRunSheet(key, mode string) {
+	if key == "" || mode == "" || c.RunSheet[key] == mode {
+		return
+	}
+	if c.RunSheet == nil {
+		c.RunSheet = map[string]string{}
+	}
+	c.RunSheet[key], c.isChanged = mode, true
+}
+
+// noteRunSheet records the non-board sheet mode ("asked" or "direct") in effect for run once known,
+// and upgrades "direct" to "asked" whenever a message in run carries "asked" (when in doubt, "asked" wins).
+// For runs that no chat message started (continuations or background-woken runs), a target non-board chat
+// currently on "asked" records "asked" for the new run even if its parent run was "direct".
+func (c *conversation) noteRunSheet(run t3.Run) {
+	if run.ID == "" || c.RunSheet[run.ID] == sheetReplyAsked {
+		return
+	}
+	if c.RunSheet[run.UserMessageID] == sheetReplyAsked ||
+		slices.ContainsFunc(c.fromChat[run.ID], func(msg string) bool { return c.RunSheet[msg] == sheetReplyAsked }) {
+		c.setRunSheet(run.ID, sheetReplyAsked)
+		return
+	}
+	if c.RunSheet[run.ID] != "" {
+		return
+	}
+	if mode := c.RunSheet[run.UserMessageID]; mode != "" {
+		c.setRunSheet(run.ID, mode)
+		return
+	}
+	for i := len(c.fromChat[run.ID]) - 1; i >= 0; i-- {
+		if mode := c.RunSheet[c.fromChat[run.ID][i]]; mode != "" {
+			c.setRunSheet(run.ID, mode)
+			return
+		}
+	}
+	driver := c.agents[run.ProviderThreadID].Driver
+	if !strings.HasPrefix(run.UserMessageID, messagePrefix) && (driver == "" || driver == "antigravity") {
+		for _, chat := range c.Chats {
+			if !chat.isBoard() && c.turnOf(chat, run.ID) != deskTurn {
+				if to := c.target(chat, run.ID); !to.isBoard() && to.SheetReply == sheetReplyAsked {
+					c.setRunSheet(run.ID, sheetReplyAsked)
+					return
+				}
+			}
+		}
+	}
+	if parent := continued(run); parent != "" {
+		if mode := c.RunSheet[parent]; mode != "" {
+			c.setRunSheet(run.ID, mode)
+			return
+		}
+	}
+	var inherited string
+	for _, parent := range c.parents(run) {
+		if mode := c.RunSheet[parent]; mode != "" {
+			if mode == sheetReplyAsked {
+				inherited = sheetReplyAsked
+				break
+			}
+			inherited = mode
+		}
+	}
+	if inherited != "" {
+		c.setRunSheet(run.ID, inherited)
+		return
+	}
+	if isAtWork(run) && driver == "antigravity" {
+		for _, chat := range c.Chats {
+			if !chat.isBoard() && c.turnOf(chat, run.ID) != deskTurn {
+				if to := c.target(chat, run.ID); !to.isBoard() && to.SheetReply != "" {
+					c.setRunSheet(run.ID, to.SheetReply)
+					return
+				}
+			}
+		}
+	}
+}
+
+func (c *conversation) runSheetNeeded(key string) bool {
+	if strings.HasPrefix(key, messagePrefix) {
+		if slices.Contains(c.unseen, key) {
+			return true
+		}
+		for _, chat := range c.Chats {
+			if chat.Trying != nil && messagePrefix+chat.Trying.ID == key {
+				return true
+			}
+		}
+		if runID := c.messages[key].RunID; runID != "" {
+			if _, open := c.Open[runID]; open {
+				return true
+			}
+			if run, ok := c.runs[runID]; ok && !isOver(run) {
+				return true
+			}
+		}
+		for _, run := range c.runs {
+			if run.UserMessageID == key && !isOver(run) {
+				return true
+			}
+		}
+		return false
+	}
+	if _, open := c.Open[key]; open {
+		return true
+	}
+	if run, ok := c.runs[key]; ok && (!isOver(run) || c.LastRun-run.Ordinal < 20) {
+		return true
+	}
+	if slices.Contains(c.taskRuns(0), key) {
+		return true
+	}
+	for id := range c.Open {
+		r := c.runs[id]
+		if continued(r) == key || slices.Contains(c.parents(r), key) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *conversation) pruneRunSheet() {
+	if len(c.RunSheet) == 0 {
+		return
+	}
+	before := len(c.RunSheet)
+	maps.DeleteFunc(c.RunSheet, func(key, _ string) bool { return !c.runSheetNeeded(key) })
+	if len(c.RunSheet) == 0 {
+		c.RunSheet = nil
+	}
+	if len(c.RunSheet) != before {
 		c.isChanged = true
 	}
 }
@@ -884,7 +1095,14 @@ func (c *conversation) hasPlan(run string) bool {
 
 // hasSpoken says whether something of a run is in the chat already.
 func (c *conversation) hasSpoken(chat *chatState, run string) bool {
-	return chat.Replied == run || slices.ContainsFunc(chat.Said, func(item string) bool { return c.items[item].RunID == run })
+	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
+		if chat.Replied == run || chat.SpokeRun == run ||
+			slices.ContainsFunc(chat.Said, func(item string) bool { return c.items[item].RunID == run }) {
+			return true
+		}
+		seen[run] = true
+	}
+	return false
 }
 
 // isQueueing says whether a chat message waits in T3 for a turn of its own. What comes after it must not go into
@@ -961,7 +1179,8 @@ func (c *conversation) tellWaiting(chat *chatState, why string) {
 
 func (c *conversation) lastWords(run string) (last t3.TurnItem) {
 	for _, item := range c.items {
-		if item.Type == "assistant_message" && item.RunID == run && item.Status == "completed" && item.Text != "" && item.Ordinal >= last.Ordinal {
+		if item.Type == "assistant_message" && item.RunID == run && item.Status == "completed" && item.Text != "" &&
+			(last.ID == "" || item.Ordinal > last.Ordinal || item.Ordinal == last.Ordinal && item.ID > last.ID) {
 			last = item
 		}
 	}

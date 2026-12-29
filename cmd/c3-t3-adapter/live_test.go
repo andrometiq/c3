@@ -332,7 +332,7 @@ func TestTheAgentsOwnReplyFindsTheListUpToDate(t *testing.T) {
 	eventually(t, "the step", func() (isKnown bool) { m.locked(func() { _, isKnown = m.items["b"] }); return isKnown })
 	isReady := make(chan struct{})
 	go func() {
-		served{m}.Replying(routeID(alpha()))
+		served{m}.Replying(routeID(alpha()), true)
 		close(isReady)
 	}()
 	select {

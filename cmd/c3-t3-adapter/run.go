@@ -424,7 +424,7 @@ func (m *member) listen() {
 						chat.NeedsSheet = chat.NeedsSheet || attached.Notice != chat.Notice // the agent still has what it was told
 						chat.Notice = attached.Notice
 					case chat.isBoard() && attached.Notice != "": // a board's holds its rules, beside its link and its first page
-						chat.NeedsSheet, chat.Agent = false, m.view.thread.ModelSelection.InstanceID
+						chat.NeedsSheet, chat.Agent, chat.SheetReply = false, m.view.thread.ModelSelection.InstanceID, sheetReplyDirect
 					}
 					if !attached.AlreadyAttached {
 						chat.posted = nil

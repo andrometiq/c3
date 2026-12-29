@@ -76,7 +76,9 @@ func (r *runner) actOnWaiting(ctx context.Context, request ipc.T3Request, answer
 		return m.change(func() {
 			delete(m.Open, request.Item) // else the chat hears of it once more (tick)
 			for _, chat := range m.Chats {
-				chat.NeedsSheet = chat.NeedsSheet || chat.Sheet == m.runs[request.Item].UserMessageID
+				if chat.Sheet == m.runs[request.Item].UserMessageID {
+					chat.NeedsSheet, chat.SheetReply = true, ""
+				}
 			}
 			m.IsFresh, m.isChanged = m.IsFresh || m.Fresh != "" && m.Fresh == m.runs[request.Item].UserMessageID, true
 		})
