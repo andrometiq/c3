@@ -37,7 +37,7 @@ const (
 	waitsText    = "The agent needs you at the computer: it waits for an answer in T3."
 	takenText    = "T3 has your answer, but still waits for one. Look in T3."
 	lostText     = "The agent that asked this is gone. `/stop` ends the turn."
-	keyText      = "This call holds one of C3's own keys, so it isn't shown here. Look in T3, and answer there, or write here to decline it."
+	keyText      = "This call holds one of C3's own keys, so it isn't shown here. Look in T3, and answer there, or send /now to decline it."
 	secretText   = "The agent asks for a secret. Enter it in T3, never here."
 
 	passedText = "” isn't taken as the answer to the agent's open question, as it was written before that came or while the thread slept; it goes in afterwards. To answer, tap an option or write again."
@@ -121,6 +121,7 @@ func (m *member) watchCards() {
 	for {
 		m.askBroker()
 		m.showCards()
+		m.tellQueued()
 		select {
 		case <-m.ctx.Done():
 			return
@@ -177,6 +178,9 @@ func (m *member) showCards() {
 					chat.Outbox[0].isCard = true
 				}
 				chat.posted = append(chat.posted, c)
+				if c.item.Type == "approval_request" {
+					m.came(chat, c.about())
+				}
 				frames = append(frames, c.frame(chat.Route))
 				m.unsay(chat, "notice:"+c.about()) // if the card goes, that has to be said again
 				m.unsay(chat, "taken:"+c.about())
@@ -269,7 +273,7 @@ func (c *card) frame(route string) any {
 		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true, OwnerOnly: c.button == keepButton, OnlyRoute: route}
 	}
 	if !c.isQuestion() {
-		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: c.tool, Folder: c.folder, MCPServer: c.server, Input: c.input, Preview: c.note, Waits: true, MessageDeclines: true}
+		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: c.tool, Folder: c.folder, MCPServer: c.server, Input: c.input, Preview: c.note, Waits: true}
 	}
 	var labels []string
 	for _, option := range c.question.Options {
@@ -353,7 +357,8 @@ func (m *member) wanted(chat *chatState, now time.Time) (wanted []card) {
 			text := "The agent waits for an answer that can't be given here. Give it in T3."
 			switch {
 			case isApproval(request):
-				text = "The agent waits for an answer that can't be given here. Give it in T3, or write here to decline it."
+				text = "The agent waits for an answer that can't be given here. Give it in T3, or send /now to decline it."
+				m.came(chat, id)
 			case request.Kind != "user_input":
 				text = lostText
 			}
@@ -1104,7 +1109,8 @@ func (m *member) takeCardFrame(raw []byte) {
 						return false
 					}
 					if chat.unsent[c.id]++; chat.unsent[c.id] == mostTries {
-						m.say(chat, "An approval is open, but its card can't be sent. Give it in T3, or write here to decline it.")
+						m.came(chat, c.about())
+						m.say(chat, "An approval is open, but its card can't be sent. Give it in T3, or send /now to decline it.")
 						m.onceInWeb("notice:"+c.about(), c.item.RunID, waitsText)
 					}
 					return true
@@ -1195,6 +1201,9 @@ func (m *member) noteRefused(chat *chatState, id string) {
 		m.close(chat, item.ID)
 	}
 	chat.posted, chat.unsent[id] = slices.Delete(chat.posted, at, at+1), mostTries
+	if item.RequestID != "" {
+		m.came(chat, item.RequestID)
+	}
 	if m.once(chat, about, outgoing{Text: text, IsNotice: true}); item.RequestID != "" {
 		m.onceInWeb("notice:"+item.RequestID, item.RunID, waitsText)
 	}
@@ -1233,8 +1242,9 @@ func (m *member) came(chat *chatState, id string) {
 // askAgain lets every open question come to the chat anew: what waited there from before must not answer one.
 func (c *conversation) askAgain(chat *chatState) {
 	for id := range chat.CameAt {
-		_, asked, _ := strings.Cut(id, " ")
-		chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return key == cardMark+asked })
+		if _, asked, has := strings.Cut(id, " "); has {
+			chat.Said = slices.DeleteFunc(chat.Said, func(key string) bool { return key == cardMark+asked })
+		}
 	}
 	chat.CameAt, c.isChanged = nil, true
 }
@@ -1250,7 +1260,7 @@ func (m *member) wokeAt(at time.Time) {
 		for _, chat := range m.Chats {
 			chat.StoppedAt = 0
 			for id, cameAt := range chat.CameAt {
-				if cameAt.Before(at) {
+				if strings.Contains(id, " ") && cameAt.Before(at) {
 					chat.CameAt[id] = at
 				}
 			}
@@ -1505,21 +1515,25 @@ func (m *member) answerBlocked(chat *chatState, c card) error {
 	return err
 }
 
-// makeWay declines the approvals that a chat message finds open, since the turn can't take it in before that,
-// and closes the cards of blocked commands. One whose answer is on its way keeps that. The cards are in Telegram, so only
-// an operator's own message there does: any other waits for a turn of its own.
-func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, mode string) error {
+// makeWay declines the approvals that a /now barge-in finds open, since the turn can't take it in before that,
+// and closes the cards of blocked commands on any operator message. Normal messages queue behind the active turn
+// instead of barging in, so they leave open approvals untouched. A delayed /now written before an approval card
+// appeared in chat does not auto-decline that approval and queues instead. One whose answer is on its way keeps that.
+func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, mode string) (bool, error) {
 	if !chat.isTelegram() || !allOf(messages, isOwn) || !slices.ContainsFunc(messages, func(in c3types.Inbound) bool { return !in.IsEvent() }) {
-		return nil
+		return true, nil
 	}
-	isAnswered := func() bool {
-		return !slices.ContainsFunc(slices.Collect(maps.Values(m.requests)), func(request t3.Request) bool { return isApproval(request) && m.calls[request.ID] == underWay })
-	}
-	if !m.waitFor(ctx, 2*time.Minute, isAnswered) {
-		return t3.ErrDown
+	isBargeIn := send.IsNow && !send.IsFresh
+	if isBargeIn {
+		isAnswered := func() bool {
+			return !slices.ContainsFunc(slices.Collect(maps.Values(m.requests)), func(request t3.Request) bool { return isApproval(request) && m.calls[request.ID] == underWay })
+		}
+		if !m.waitFor(ctx, 2*time.Minute, isAnswered) {
+			return false, t3.ErrDown
+		}
 	}
 	var open []t3.Request
-	isElsewhere := false
+	isElsewhere, blockedByNewerApproval := false, false
 	if err := m.change(func() {
 		if isElsewhere = !m.takesFrom(chat); isElsewhere { // it says nothing about what the next chat is asked
 			return
@@ -1529,8 +1543,24 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 				m.close(chat, item.ID)
 			}
 		}
-		if m.overtaking = ""; m.mustWait(chat, mode) { // it doesn't go into the turn that asks
+		if !isBargeIn || m.IsFresh || m.hasQuestion() { // queues behind the active turn; leave open approvals alone
 			return
+		}
+		if m.overtaking = ""; m.isClosed(chat, mode) { // it doesn't go into the turn that asks
+			return
+		}
+		// Match takeAnswer's CameAt guard: don't let a delayed /now written before an approval appeared auto-decline it.
+		for _, request := range m.requests {
+			if !isApproval(request) || m.calls[request.ID] != 0 || chat.isClosed(request.ID) {
+				continue
+			}
+			cameAt, isThere := chat.CameAt[request.ID]
+			if slices.ContainsFunc(messages, func(in c3types.Inbound) bool {
+				return !in.IsEvent() && !in.Timestamp.IsZero() && (!isThere || !isAfter(in.Timestamp, cameAt))
+			}) {
+				blockedByNewerApproval = true
+				return
+			}
 		}
 		m.overtaking = messagePrefix + send.ID
 		open = m.overtaken(chat)
@@ -1538,7 +1568,10 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 			m.calls[request.ID] = underWay
 		}
 	}); err != nil || isElsewhere {
-		return cmp.Or(err, errElsewhere)
+		return false, cmp.Or(err, errElsewhere)
+	}
+	if blockedByNewerApproval {
+		return false, nil
 	}
 	for i, request := range open {
 		err := m.decline(ctx, request)
@@ -1548,12 +1581,12 @@ func (m *member) makeWay(ctx context.Context, chat *chatState, send handover, me
 					delete(m.calls, left.ID)
 				}
 			})
-			return err
+			return false, err
 		}
 		m.locked(func() { m.calls[request.ID] = taken })
 	}
 	wake(m.hasNews)
-	return nil
+	return true, nil
 }
 
 func (m *member) decline(ctx context.Context, request t3.Request) error {

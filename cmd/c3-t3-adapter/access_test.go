@@ -239,7 +239,7 @@ func TestATrustedChatKeepsFullAccess(t *testing.T) {
 			t.Errorf("the agent is told %q", told)
 		}
 		a.says("one")
-		a.says("two") // into the turn at work
+		a.says("/now two") // into the turn at work
 		a.took("one", "two")
 		a.began("one", "full-access")
 		if turns := a.server.queue("one", "two"); !slices.Equal(turns, []string{"one running"}) {
@@ -265,11 +265,11 @@ func TestTheOwnersTapCountsFromTheNextIdleMessage(t *testing.T) {
 			waitForChat(t, a.chat, nowAutoText+asksOwner)
 			a.tap(1)
 			a.told(nowAutoText+asksOwner, keptText, "#1 accepted")
-			a.says("two")
+			a.says("/now two")
 			a.took("auto", "one", "two") // nothing at the tap, nor while the turn runs
 			a.endTurn()
 			a.says("three")
-			a.says("four")
+			a.says("/now four")
 			a.endTurn()
 			a.says("five")
 			a.took("auto", "one", "two", "full-access", "three", "four", "five")
@@ -1043,7 +1043,7 @@ func TestWhileT3RefusesEveryChangeTheOwnersMessagesGoIn(t *testing.T) {
 	a.endTurn()
 	refuse()
 	a.says("two")
-	a.says("three")
+	a.says("/now three")
 	a.endTurn()
 	a.took("auto", "one", "two", "three")
 	a.told(nowAutoText+asksOwner, keptText, "#1 accepted", told)
@@ -1068,7 +1068,7 @@ func TestARegistryAgentGetsBackWhatItHad(t *testing.T) {
 		a.tap(1)
 		a.endTurn()
 		a.says("two")
-		a.says("three")
+		a.says("/now three")
 		a.took("approval-required", "one", mode, "two", "three")
 		if turns := a.server.queue("two", "three"); !slices.Equal(turns, []string{"two running"}) {
 			t.Errorf("on %s T3 has %q", mode, turns)

@@ -18,8 +18,9 @@ func (b *Broker) enqueuePresenceChange(change routePresenceChange) {
 		_, interested = registered.Channel.(channel.PresenceNotifier)
 	}
 	b.chMu.RUnlock()
-	// Releases also wake queued delivery, including channels without presence.
-	if !interested && change.stub != nil {
+	// Releases also wake queued delivery, including channels without presence; route
+	// changes that invalidate an open T3 waiting card also enqueue for cleanup.
+	if !interested && change.stub != nil && !b.hasQueuedCardForRoute(change.key, change.stub) {
 		return
 	}
 	b.presenceMu.Lock()
@@ -72,6 +73,11 @@ func (b *Broker) dispatchPresenceChanges() {
 					b.wakeDelivery(change.key)
 					b.refreshAutoRoute(change.key)
 				}
+				keepThread := ""
+				if now, isHeld := b.Routes.Holder(change.key); isHeld && now.CLI == "t3" {
+					keepThread = now.Thread
+				}
+				b.clearQueuedCard(change.key, keepThread)
 				b.notifyRouteHolder(change)
 			}
 		case <-b.ctx.Done():

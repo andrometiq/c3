@@ -512,6 +512,7 @@ func menu(hasT3 bool) []gotgbot.BotCommand {
 		{Command: "t3", Description: "Connect a T3 thread · /t3 find <words> · /t3 name <name> renames it"},
 		{Command: "commands", Description: "T3 thread: what its agent can do · /commands <part of a name> finds one"},
 		{Command: "stop", Description: "T3 thread: stop the agent's turn"},
+		{Command: "now", Description: "T3 thread: send a message into the current turn"},
 		{Command: "sleep", Description: "T3 thread: keep what you write until /wake"},
 		{Command: "wake", Description: "T3 thread: let in what waits"},
 		{Command: "new", Description: "T3 thread: start with an empty context"},

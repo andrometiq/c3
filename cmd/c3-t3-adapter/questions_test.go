@@ -130,7 +130,7 @@ func TestAMessageDeclinesAnApprovalWhoseCardWasGivenUp(t *testing.T) {
 	if got := chat.received(); len(got) != cards {
 		t.Errorf("it goes on: %q", got[cards:])
 	}
-	chat.push(message(2, "do something else"))
+	chat.push(message(2, "/now do something else"))
 	waitForTexts(t, server, 2)
 	settle()
 	if got := server.answers(); len(got) != 1 {
@@ -150,7 +150,7 @@ func TestACardThatWouldShowAKeyIsToldInWords(t *testing.T) {
 	expect(t, server, chat, []string{"run this command: curl"}, []string{})
 	refused(chat)
 	expect(t, server, chat, []string{"run this command: curl", keyText}, []string{})
-	chat.push(message(2, "leave it"))
+	chat.push(message(2, "/now leave it"))
 	expect(t, server, chat, []string{"run this command: curl", keyText}, []string{"a decline" + wroteInstead})
 
 	server, chat, _ = chatting(t)
@@ -472,7 +472,7 @@ func TestAMessageFromTheFormerChatDeclinesNothing(t *testing.T) {
 	server.tell(asksFor("a", 10, "one")...)
 	expect(t, server, chat, []string{"run this command: one"}, []string{})
 	m := adapter.members[threadID]
-	err := m.makeWay(t.Context(), newChatState("telegram/-300"), handover{ID: "x" + chatMark("telegram/-300")}, []c3types.Inbound{message(2, "wait")}, "auto")
+	_, err := m.makeWay(t.Context(), newChatState("telegram/-300"), handover{ID: "x" + chatMark("telegram/-300"), IsNow: true}, []c3types.Inbound{message(2, "wait")}, "auto")
 	settle()
 	if got := server.answers(); err != errElsewhere || len(got) != 0 {
 		t.Errorf("%v; T3 has %q", err, got)
@@ -493,7 +493,7 @@ func TestApprovalsThatAMessageDidNotReachAreOpenInTheNextChat(t *testing.T) {
 		}
 		return nil
 	})
-	chat.push(message(2, "wait"))
+	chat.push(message(2, "/now wait"))
 	<-tried
 	chat.set(func() { chat.sent, chat.cards = nil, nil })
 	moveTo(t, chat, adapter)

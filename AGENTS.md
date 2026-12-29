@@ -131,11 +131,15 @@ Give the maintainer the full command; never suggest an alias for it.
 - Chat notices: if a notice would later need editing and that edit needs new durable state (for
   example a sent-message registry that survives restarts), don't send it; carry the information
   on a message that is sent anyway.
-  Two exceptions:
+  Three exceptions:
   - The list of what an agent does now. C3 keeps the number of the open message in memory only and
     deletes it at an ordered stop. After a crash it stays as it is, and the work goes on in a new
     one. Its lines stay true.
   - A voice note's "Transcribing…" message. C3 keeps its number in memory only and turns it into
     the transcript, or a stop notice at an ordered stop. After a crash it stays as it is, and the
     words come as a new message.
-  Never store either number, and don't take this as leave for another message.
+  - A T3 queued-message waiting card (D066). C3 keeps its number in memory only while the owner's
+    message waits behind an active turn in a non-guest Telegram chat, and deletes it (falling back
+    to `"⏳ Still waiting — use /t3 waiting."`) on clear, route disconnect/move, or an ordered
+    stop. After a crash it stays as it is and stale taps fail cleanly.
+  Never store any of these numbers, and don't take this as leave for another message.

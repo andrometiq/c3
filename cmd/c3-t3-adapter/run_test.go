@@ -505,10 +505,11 @@ type fakeBroker struct {
 	holder         *ipc.Holder    // who has the web chat, until it is taken over
 	output         string         // the route that the thread chose for all answers
 
-	inTerminals []ipc.T3Session // what terminals have open, as a thread claims its topic
-	onClaim     func()          // as a thread claims its topic
-	onLost      func()          // before a thread hears that its topic is no longer its own
-	releasedAt  time.Time
+	inTerminals  []ipc.T3Session // what terminals have open, as a thread claims its topic
+	onClaim      func()          // as a thread claims its topic
+	onLost       func()          // before a thread hears that its topic is no longer its own
+	releasedAt   time.Time
+	queuedFrames []ipc.T3QueuedMsg
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -533,7 +534,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes}}
+	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityT3Queued}}
 	go func() {
 		for {
 			connection, err := listener.Accept()
@@ -578,6 +579,11 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 	switch op {
 	case ipc.OpWorkUpdate:
 		b.works = append(b.works, slices.Clone(raw))
+	case ipc.OpT3Queued:
+		var msg ipc.T3QueuedMsg
+		if json.Unmarshal(raw, &msg) == nil {
+			b.queuedFrames = append(b.queuedFrames, msg)
+		}
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
 		_ = conn.WriteJSON(ipc.HelloAckMsg{Op: ipc.OpHelloAck, AcceptedCapabilities: b.accepts, Capabilities: &c3types.Capabilities{Channel: "telegram", Typing: b.canType}})
@@ -1023,7 +1029,7 @@ func TestAMessageRunsAndItsAnswerComesBack(t *testing.T) {
 	if strings.Count(text, "</t3_context>") != 1 {
 		t.Errorf("the block ends more than once: %q", text)
 	}
-	if command := server.last(); command["deliveryIntent"] != "auto" || command["freshContext"] != nil {
+	if command := server.last(); command["deliveryIntent"] != nil || command["freshContext"] != nil {
 		t.Errorf("dispatched %v", command)
 	}
 	waitForEmptyQueue(t, chat)
@@ -1166,7 +1172,8 @@ func TestSlashCommands(t *testing.T) {
 		{text: "/model huge", kind: "thread.model-selection.set", field: "modelSelection", want: t3.Model{InstanceID: "claude", Model: "large"},
 			lines: []string{"This agent has no model of that name. Which model for this thread? Now: Large [Small Large]", "This thread now uses Large."}},
 		{text: "/new start over", kind: "message.dispatch", field: "freshContext", want: true},
-		{text: "/home/x is a folder", kind: "message.dispatch", field: "deliveryIntent", want: "auto"},
+		{text: "/now urgent fix", kind: "message.dispatch", field: "deliveryIntent", want: "auto"},
+		{text: "/home/x is a folder", kind: "message.dispatch", field: "deliveryIntent", want: nil},
 	} {
 		before := len(server.taken())
 		chat.push(message(int64(i+1), test.text))
@@ -2405,7 +2412,7 @@ func TestAnEmptyContextStartsWithTheNextMessageOnly(t *testing.T) {
 	for i, want := range []any{true, nil} {
 		chat.push(message(int64(i+2), "go"))
 		waitForTexts(t, server, i+1)
-		if command := server.last(); command["freshContext"] != want || (command["deliveryIntent"] == nil) != (want == true) {
+		if command := server.last(); command["freshContext"] != want || command["deliveryIntent"] != nil {
 			t.Errorf("message %d: %v", i+1, command)
 		}
 		eventually(t, "its turn", func() (isThere bool) { m.locked(func() { isThere = m.currentRun() != "" }); return isThere })

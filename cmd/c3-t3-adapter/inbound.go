@@ -93,27 +93,46 @@ func commandOf(in *c3types.Inbound) (word, rest string) {
 	return found[1], strings.TrimSpace(text[len(found[0]):])
 }
 
-// batches splits messages into what goes to T3 together: a command alone, others with their neighbours of the same chat.
+// batches splits messages into what goes to T3 together: a command alone (except /now with the rest of its
+// merged burst or photo album), others with their neighbours of the same chat.
 // What guests wrote or a page sent stays apart from the operators' own: one message for T3 counts as theirs as soon as
 // they have a part in it. A tap or a reaction stays apart too, as the message beside it can be an answer to T3's question.
 func batches(messages []c3types.Inbound) [][]c3types.Inbound {
-	var single []c3types.Inbound
-	for _, in := range messages {
+	type burstPart struct {
+		in    c3types.Inbound
+		burst int
+	}
+	var single []burstPart
+	for idx, in := range messages {
 		parts := unmerged(in)
 		isMixed := slices.ContainsFunc(parts, func(part c3types.Inbound) bool { return markOf(part) != markOf(in) })
 		if weight(&in) <= blocksLimit && !isMixed && !slices.ContainsFunc(parts, func(part c3types.Inbound) bool { word, _ := commandOf(&part); return word != "" }) {
 			parts = []c3types.Inbound{in}
 		}
-		single = append(single, parts...)
+		burst := 0
+		if len(in.Merged) > 0 && len(parts) > 1 {
+			burst = idx + 1
+		}
+		for _, part := range parts {
+			single = append(single, burstPart{in: part, burst: burst})
+		}
 	}
 	var all [][]c3types.Inbound
-	isAfterCommand, sum, data := true, 0, 0
-	for i, in := range single {
+	isAfterCommand, inNow, sum, data := true, false, 0, 0
+	for i, item := range single {
+		in := item.in
 		word, _ := commandOf(&in)
 		more := size(asJSON(originOf(&in)))
 		sum, data = sum+weight(&in), data+more
-		if word != "" || isAfterCommand || markOf(in) != markOf(single[i-1]) || isNoted(in) != isNoted(single[i-1]) || routeOf(&in) != routeOf(&single[i-1]) || sum > blocksLimit || data > originsLimit {
+		if i > 0 && inNow && word == "" && markOf(in) == markOf(single[i-1].in) && isNoted(in) == isNoted(single[i-1].in) &&
+			routeOf(&in) == routeOf(&single[i-1].in) && sum <= blocksLimit && data <= originsLimit &&
+			(item.burst != 0 && item.burst == single[i-1].burst || in.MediaGroupID != "" && in.MediaGroupID == single[i-1].in.MediaGroupID) {
+			all[len(all)-1] = append(all[len(all)-1], in)
+			continue
+		}
+		if word != "" || isAfterCommand || markOf(in) != markOf(single[i-1].in) || isNoted(in) != isNoted(single[i-1].in) || routeOf(&in) != routeOf(&single[i-1].in) || sum > blocksLimit || data > originsLimit {
 			all, sum, data = append(all, nil), weight(&in), more
+			inNow = strings.EqualFold(word, "now")
 		}
 		all[len(all)-1] = append(all[len(all)-1], in)
 		isAfterCommand = word != ""
@@ -316,7 +335,7 @@ func (m *member) handOverWith(ctx context.Context, messages []c3types.Inbound, i
 		var err error
 		var isAnswer bool
 		if send.IsRaw {
-			err = m.command(ctx, chat, send, batch[0], word, rest, isDirect)
+			err = m.command(ctx, chat, send, batch, word, rest, isDirect)
 		} else if isAnswer, err = m.takeAnswer(ctx, chat, keys, batch); err == nil && !isAnswer {
 			err = m.dispatch(ctx, chat, send, batch, "")
 		}
@@ -387,7 +406,8 @@ func (c *conversation) settled(send handover) {
 // command does what a slash command asks of C3, and leaves any other to the agent.
 // When isDirect is true (a command passed while asleep), non-interactive settings commands run inline under the caller's
 // handing lock so back-to-back commands and a following wake stay in order.
-func (m *member) command(ctx context.Context, chat *chatState, send handover, in c3types.Inbound, word, rest string, isDirect bool) error {
+func (m *member) command(ctx context.Context, chat *chatState, send handover, batch []c3types.Inbound, word, rest string, isDirect bool) error {
+	in := batch[0]
 	switch strings.ToLower(word) {
 	case "stop":
 		var run string
@@ -400,6 +420,27 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, in
 			m.working.Go(func() { m.watchStop(chat, run, stop) })
 		}
 		return err
+	case "now":
+		hasContent := rest != "" || len(batch[0].Attachments) > 0
+		for _, part := range batch[1:] {
+			if strings.TrimSpace(part.Text) != "" || len(part.Attachments) > 0 {
+				hasContent = true
+				break
+			}
+		}
+		if !hasContent {
+			m.change(func() {
+				m.say(chat, "Put a message behind it, such as `/now <message>`, to send into the current turn. For messages already queued, tap the waiting card or send `/t3 waiting`.")
+			})
+			return nil
+		}
+		send.IsRaw, send.IsNow = false, true
+		batch = slices.Clone(batch)
+		batch[0].Text = rest
+		if rest == "" && len(batch[0].Attachments) == 0 && len(batch) > 1 {
+			batch = batch[1:]
+		}
+		return m.dispatch(ctx, chat, send, batch, "")
 	case "new", "clear":
 		if _, off := m.server.Offers(); off[t3.FreshContext] != "" {
 			m.change(func() { m.say(chat, "This T3 can't empty the context; start a new thread there.") })
@@ -1366,7 +1407,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if err := m.resume(ctx, chat, messages); err != nil {
 		return err
 	}
-	if err := m.makeWay(ctx, chat, send, messages, mode); err != nil {
+	canBarge, err := m.makeWay(ctx, chat, send, messages, mode)
+	if err != nil {
 		return err
 	}
 	text := raw
@@ -1440,13 +1482,19 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		payload["titleSeed"] = titleOf(&messages[0])
 	}
 	isApart := false
-	m.locked(func() { isApart = !isOwners || m.mustWait(chat, mode) }) // a guest doesn't interrupt the owner's turn, nor get its answer; a page doesn't either
+	m.locked(func() {
+		if send.IsNow {
+			isApart = !isOwners || m.isClosed(chat, mode)
+		} else {
+			isApart = !isOwners || m.mustWait(chat, mode)
+		}
+	}) // a guest doesn't interrupt the owner's turn, nor get its answer; a page doesn't either
 	send.IsFresh = isFresh
 	switch {
 	case isFresh:
 		payload["freshContext"] = true
-	case raw == "" && !isApart && !hasQuestion: // T3 lets no message into a turn that waits for an answer
-		payload["deliveryIntent"] = "auto" // T3 puts it into the turn at work, if there is one
+	case raw == "" && send.IsNow && canBarge && !isApart && !hasQuestion: // explicit /now barge-in: T3 puts it into the turn at work, if there is one
+		payload["deliveryIntent"] = "auto"
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.
 	var isElsewhere, isOther bool
@@ -1465,6 +1513,12 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		}
 		if len(messages) > 0 {
 			remember(&chat.Asked, asked{messagePrefix + send.ID, messages[len(messages)-1].MessageID})
+			if allOf(messages, isNoted) {
+				if m.notedMsgs == nil {
+					m.notedMsgs = map[string]bool{}
+				}
+				m.notedMsgs[messagePrefix+send.ID] = true
+			}
 		}
 	}); err != nil {
 		return err

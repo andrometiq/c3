@@ -38,8 +38,8 @@ func (b *fakeBroker) takeCard(raw []byte) {
 		if !frame.Waits {
 			frame.Tool = "with a time limit: " + frame.Tool
 		}
-		if !frame.MessageDeclines {
-			frame.Tool = "with no word on messages: " + frame.Tool
+		if frame.MessageDeclines {
+			frame.Tool = "unexpectedly claims message declines: " + frame.Tool
 		}
 		if frame.Server != nil {
 			frame.Tool += " of " + frame.Server.Name + "/" + frame.Server.Source
@@ -207,7 +207,7 @@ const (
 	wroteInstead = ": The user wrote a message in the chat instead of approving this"
 	least        = "\n" + leastText
 	blind        = "\n⚠️ " + leastText
-	seeT3        = "The agent waits for an answer that can't be given here. Give it in T3, or write here to decline it."
+	seeT3        = "The agent waits for an answer that can't be given here. Give it in T3, or send /now to decline it."
 )
 
 // chatting is a chat that has written one message, and an agent at work on it in run:1.
@@ -744,7 +744,7 @@ func TestAMessageWhileAnApprovalIsOpen(t *testing.T) {
 		}
 		return t3.ErrDown
 	})
-	chat.push(message(3, "wait, do something else"))
+	chat.push(message(3, "/now wait, do something else"))
 	waitForTexts(t, server, 3)
 	expect(t, server, chat, []string{"run this command: one", "#1 not_run A message came instead"}, []string{"a decline" + wroteInstead})
 	commands := server.taken()
@@ -809,7 +809,7 @@ func TestAMessageDeclinesWhatHoldsAKey(t *testing.T) {
 	expect(t, server, chat, []string{"run this command: curl key"}, []string{})
 	chat.answersCard(1, ipc.PermissionRefused)
 	expect(t, server, chat, []string{"run this command: curl key", keyText}, []string{})
-	chat.push(message(2, "not that"))
+	chat.push(message(2, "/now not that"))
 	expect(t, server, chat, []string{"run this command: curl key", keyText}, []string{"a decline" + wroteInstead})
 }
 
@@ -870,6 +870,11 @@ func TestQuestionsAndMessages(t *testing.T) {
 	expect(t, server, chat, []string{askedColor, "#1 chat"}, []string{`a {"color":"as in this\n(document from the chat: /tmp/plan.pdf)"}`})
 	chat.push(message(4, "go on"))
 	waitForTexts(t, server, 3)
+	if last := server.last(); last["deliveryIntent"] != nil {
+		t.Errorf("sent %v", last)
+	}
+	chat.push(message(5, "/now hurry"))
+	waitForTexts(t, server, 4)
 	if last := server.last(); last["deliveryIntent"] != "auto" {
 		t.Errorf("sent %v", last)
 	}
@@ -1163,7 +1168,7 @@ func TestATapBehindAMessage(t *testing.T) {
 	usual := server.refuse
 	tried := make(chan struct{}, 1)
 	server.refuses(func(map[string]any) error { wake(tried); return t3.ErrDown })
-	chat.push(message(2, "wait"))
+	chat.push(message(2, "/now wait"))
 	<-tried
 	chat.tapOn(1, "allow")
 	chat.tapOn(2, "allow")
@@ -2209,8 +2214,8 @@ func TestAntigravityOwnFilesDeniedNeverSentTapFree(t *testing.T) {
 		eventually(t, "photo card posted", func() bool { return len(chat.received()) == 1 })
 		cardLine := chat.received()[0]
 
-		// User writes a chat message instead of approving -> makeWay overtakes and declines the reply approval.
-		chat.push(message(2, "stop, do not send it"))
+		// User writes a /now barge-in instead of approving -> makeWay overtakes and declines the reply approval.
+		chat.push(message(2, "/now stop, do not send it"))
 		waitForTexts(t, server, 2)
 		expect(t, server, chat, []string{cardLine, "#1 not_run A message came instead"}, []string{"a decline"})
 

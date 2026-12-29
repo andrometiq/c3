@@ -136,7 +136,7 @@ func TestAnAnswerForEachChatThatAsked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := withBoard(t, "auto")
 			a.says("work")
-			a.comments("comment")
+			a.comments("/now comment")
 			if last := a.server.last(); last["deliveryIntent"] != "auto" {
 				t.Fatalf("the comment didn't go into the turn: %v", last)
 			}
@@ -165,13 +165,13 @@ func TestWithAnOutputTwoAskersHaveOneAnswer(t *testing.T) {
 	withMore(t, a.chat, m, webChat(), board(12))
 	_ = m.change(func() { m.Output, m.isChanged = "web/1", true })
 	a.says("work")
-	a.push(from(webChat(), 2, "spoken"))
+	a.push(from(webChat(), 2, "/now spoken"))
 	if said, isError := a.calls("reply", map[string]any{"text": "one"}); isError {
 		t.Errorf("one target, and the agent hears %q", said)
 	}
 	a.ends("not again")
 	a.says("more")
-	a.push(from(webChat(), 4, "again"))
+	a.push(from(webChat(), 4, "/now again"))
 	a.ends("two")
 	a.comments("comment")
 	a.ends("three")
@@ -267,10 +267,10 @@ func TestAChatWithGuestsAndABoardNeverShareATurn(t *testing.T) {
 		inGuestChat(a.chat, a.adapter)
 		if isBoardFirst {
 			a.comments("one")
-			a.says("two")
+			a.says("/now two")
 		} else {
 			a.says("one")
-			a.comments("two")
+			a.comments("/now two")
 		}
 		if last := a.server.last(); last["deliveryIntent"] == "auto" {
 			t.Errorf("board first %v: they share a turn", isBoardFirst)
@@ -284,7 +284,7 @@ func TestNoTurnIsSharedWithAMessageThatIsNotShownYet(t *testing.T) {
 	inGuestChat(a.chat, a.adapter)
 	a.server.set(func() { a.server.hidden = len(a.server.events) })
 	a.says("one")
-	a.comments("two")
+	a.comments("/now two")
 	if a.server.last()["deliveryIntent"] == "auto" {
 		t.Error("they share a turn")
 	}
@@ -319,7 +319,7 @@ func TestAPageDecidesNothing(t *testing.T) {
 		a := withBoard(t, "auto")
 		a.says("work")
 		a.pageSends("zact")
-		a.says("next")
+		a.says("/now next")
 		a.settled()
 		if turns := a.server.queue("work", "zact", "next"); !slices.Equal(turns, []string{"work running", "zact queued"}) {
 			t.Errorf("T3 has %q", turns)
@@ -458,7 +458,7 @@ func TestFullAccessAndAPage(t *testing.T) {
 		a.pageSends("zact")
 		settle()
 		a.words = append(a.words, "next")
-		a.chat.push(message(3, "next"))
+		a.chat.push(message(3, "/now next"))
 		eventually(t, "the act that waits is in nobody's way", func() bool { return slices.Contains(a.server.steps("next"), "next") })
 		if got := a.server.steps("work", "zact", "next"); !slices.Equal(got, []string{"work", "next"}) {
 			t.Errorf("T3 took %q", got)
@@ -624,24 +624,30 @@ func TestMessagesInDoubtOfTwoChats(t *testing.T) {
 	}
 }
 
-// Another chat's message waits for a turn of its own, so it can't be a no to what the turn at work asks.
+// Only an explicit /now barge-in into an open turn declines approvals; normal messages queue and leave approvals open.
 func TestOnlyAMessageIntoTheTurnDeclines(t *testing.T) {
-	for name, isLater := range map[string]bool{"into the turn": false, "into one of its own": true} {
+	for name, test := range map[string]struct {
+		isNow, isClosed, wantDecline bool
+	}{
+		"barge-in into the turn":   {isNow: true, wantDecline: true},
+		"normal message queues":    {isNow: false, wantDecline: false},
+		"barge-in into closed run": {isNow: true, isClosed: true, wantDecline: false},
+	} {
 		t.Run(name, func(t *testing.T) {
 			server, chat, adapter := chatting(t)
 			m := adapter.members[threadID]
 			server.tell(asksFor("a", 10, "one")...)
 			expect(t, server, chat, []string{"run this command: one"}, []string{})
-			if isLater {
-				m.locked(func() { m.queued = messagePrefix + "earlier" })
+			if test.isClosed {
+				m.locked(func() { m.FullRun = m.latest(isAtWork) })
 			}
-			if err := m.makeWay(t.Context(), m.chat(), handover{ID: "x" + chatMark(m.chat().Route)}, []c3types.Inbound{message(2, "wait")}, "auto"); err != nil {
+			if _, err := m.makeWay(t.Context(), m.chat(), handover{ID: "x" + chatMark(m.chat().Route), IsNow: test.isNow}, []c3types.Inbound{message(2, "wait")}, "auto"); err != nil {
 				t.Fatal(err)
 			}
-			if got := server.answers(); (len(got) == 0) != isLater {
-				t.Errorf("T3 has %q", got)
+			if got := server.answers(); (len(got) > 0) != test.wantDecline {
+				t.Errorf("T3 has %q, wantDecline=%v", got, test.wantDecline)
 			}
-			if m.locked(func() { m.queued = "" }); isLater && m.overtaking != "" {
+			if !test.wantDecline && m.overtaking != "" {
 				t.Error("it declines what is asked later")
 			}
 		})
@@ -742,15 +748,15 @@ func TestWhatIsInDoubtGoesFirst(t *testing.T) {
 	})
 }
 
-// A second message from the same board waits for its own turn instead of steering into the first one's turn,
-// so each board part keeps its own reply_to and completed answer.
+// A second message from the same board (even with /now) waits for its own turn instead of steering into
+// the first one's turn, so each board part keeps its own reply_to and completed answer.
 func TestASecondBoardMessageQueuesInsteadOfSteering(t *testing.T) {
 	a := withBoard(t, "auto")
 	a.comments("first voice note on card 1")
-	if last := a.server.last(); last["deliveryIntent"] != "auto" {
-		t.Fatalf("first board message had deliveryIntent=%v, want auto", last["deliveryIntent"])
+	if last := a.server.last(); last["deliveryIntent"] == "auto" {
+		t.Fatalf("first normal board message had deliveryIntent=%v, want omitted under queue-by-default", last["deliveryIntent"])
 	}
-	a.comments("second voice note on card 2")
+	a.comments("/now second voice note on card 2")
 	if last := a.server.last(); last["deliveryIntent"] == "auto" {
 		t.Fatalf("second board message steered into the same board's active turn: %v", last)
 	}
@@ -758,15 +764,15 @@ func TestASecondBoardMessageQueuesInsteadOfSteering(t *testing.T) {
 	a.told("board/12: Answer to card 1\n[apply: Lock in] (to 1)")
 }
 
-// A second board message that arrives during a restart continuation (or usage-limit continuation /
-// background-woken run) of an earlier board turn still queues instead of steering into it, so both
-// board messages keep their own reply_to and answers.
+// A second board message (even with /now) that arrives during a restart continuation (or usage-limit
+// continuation / background-woken run) of an earlier board turn still queues instead of steering into it,
+// so both board messages keep their own reply_to and answers.
 func TestBoardContinuationAndBackgroundRunsQueueSecondBoardMessage(t *testing.T) {
 	t.Run("restart continuation queues second board message and delivers both answers", func(t *testing.T) {
 		a := withBoard(t, "auto")
 		a.comments("first card comment")
-		if last := a.server.last(); last["deliveryIntent"] != "auto" {
-			t.Fatalf("first board message had deliveryIntent=%v, want auto", last["deliveryIntent"])
+		if last := a.server.last(); last["deliveryIntent"] == "auto" {
+			t.Fatalf("first normal board message had deliveryIntent=%v, want omitted under queue-by-default", last["deliveryIntent"])
 		}
 		firstMsg := a.server.last()["messageId"].(string)
 
@@ -791,8 +797,8 @@ func TestBoardContinuationAndBackgroundRunsQueueSecondBoardMessage(t *testing.T)
 			}
 		})
 
-		// Second board message arrives while continuation run:2 is working -> must queue as run:3, not steer.
-		a.comments("second card comment")
+		// Second board message (even with /now) arrives while continuation run:2 is working -> must queue as run:3, not steer.
+		a.comments("/now second card comment")
 		if last := a.server.last(); last["deliveryIntent"] == "auto" {
 			t.Fatalf("second board message steered into continuation run:2: %v", last)
 		}

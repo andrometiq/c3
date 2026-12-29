@@ -48,7 +48,7 @@ func TestAGuestGetsNoAnswerThatIsForTheDesk(t *testing.T) {
 				chat.push(test.in)
 				waitForTexts(t, server, 1)
 				waitForEmptyQueue(t, chat)
-				if isGuest := test.in.Sender.Guest != ""; (server.last()["deliveryIntent"] == nil) != isGuest {
+				if server.last()["deliveryIntent"] != nil {
 					t.Errorf("T3 got %v", server.last())
 				}
 			}
@@ -83,7 +83,7 @@ func TestAGuestsMessageWaitsBehindTheOwnersTurnAndCanBeHeld(t *testing.T) {
 	waitForQueue(t, server, words, "work running")
 	chat.push(fromGuest(2, "hello"))
 	waitForQueue(t, server, words, "work running", "hello queued")
-	chat.push(message(3, "faster")) // a guest's message doesn't keep the owner out of his turn
+	chat.push(message(3, "/now faster")) // a guest's message doesn't keep the owner out of his turn
 	waitForTexts(t, server, 3)
 	waitForQueue(t, server, words, "work running", "hello queued")
 	chat.push(message(4, "/stop"))
@@ -233,7 +233,7 @@ func TestAMoveTakesNothingAlong(t *testing.T) {
 	server.tell(`run.updated {"id":"run:50","ordinal":50,"status":"running","userMessageId":"message:restart-continuation:run:1","restartContinuationOfRunId":"run:1"}`,
 		says("run:50", "as I said, 90,000"))
 	server.set(func() { server.runs = 50 })
-	in := message(3, "hello")
+	in := message(3, "/now hello")
 	in.ChatID, in.TopicID = other.ChatID, other.TopicID
 	chat.push(in)
 	waitForTexts(t, server, 2)
@@ -308,11 +308,11 @@ func TestWhatWaitedIsSplitByWhoseWordsItIs(t *testing.T) {
 				t.Errorf("message %d is %q, want %q", i+1, text, words)
 			}
 		}
-		if isGuest := i == 1; isOwnID(command["messageId"].(string)) == isGuest || (command["deliveryIntent"] == nil) != isGuest {
+		if isGuest := i == 1; isOwnID(command["messageId"].(string)) == isGuest || command["deliveryIntent"] != nil {
 			t.Errorf("message %d went in as %v", i+1, command)
 		}
 	}
-	waitForQueue(t, server, []string{"one", "two", "four"}, "one running", "two queued")
+	waitForQueue(t, server, []string{"one", "two", "four"}, "one running", "two queued", "four queued")
 }
 
 // A guest's word may be behind anything that is done in a turn, whoever else wrote into it.
@@ -320,7 +320,7 @@ func TestTheOwnerInAGuestsTurnMakesItNotTheirOwn(t *testing.T) {
 	a := withMode(t, "codex", fullMode)
 	a.kept()
 	a.guestSays("hello")
-	a.says("hurry")
+	a.says("/now hurry")
 	a.settled()
 	if last := a.server.last(); last["deliveryIntent"] != "auto" {
 		t.Errorf("T3 got %v", last)
@@ -387,7 +387,7 @@ func TestQuestionsWhereGuestsRead(t *testing.T) {
 	}{
 		"with buttons":               {"", color, []string{askedColor}, nil},
 		"without":                    {"", name, []string{askedName}, nil},
-		"in a turn typed into at T3": {`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"and what does it cost?"}`, color, nil, []string{strings.TrimSuffix(seeT3, ", or write here to decline it.") + "."}},
+		"in a turn typed into at T3": {`message.updated {"id":"typed:1","runId":"run:1","createdBy":"user","text":"and what does it cost?"}`, color, nil, []string{strings.TrimSuffix(seeT3, ", or send /now to decline it.") + "."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, chat, adapter := chatting(t)

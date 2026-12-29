@@ -231,7 +231,7 @@ func (x *commandsTest) lately(change func()) {
 
 func (x *commandsTest) isTakenBy(thread string) {
 	x.Routes.Release(t3TestTopic, 71)
-	x.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 72, Thread: thread})
+	x.Routes.Claim(t3TestTopic, &Stub{CLI: "t3", PID: os.Getpid(), ConnID: 72, Thread: thread, Conn: struct{}{}})
 }
 
 // lines are those that Run wrote into the chat.

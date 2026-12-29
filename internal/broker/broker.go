@@ -470,6 +470,7 @@ func (b *Broker) Shutdown() {
 func (b *Broker) ShutdownWithin(grace time.Duration) {
 	b.watches.endTasks()
 	b.stopWork()
+	b.stopQueuedCards()
 	b.Voice.StopWithin(grace)
 	if !b.Workers.StopWithin(grace) {
 		log.Printf("broker: worker pool did not drain within %s — proceeding with shutdown (leaked workers exit with the process; what is in the durable queue stays, and Telegram sends the rest of its messages again; %d of the web chat and boards not stored yet)", grace, b.Workers.unstored())

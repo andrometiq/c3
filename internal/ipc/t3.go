@@ -14,6 +14,7 @@ const (
 	OpT3Answer       Op = "t3_answer"        // adapter → broker
 	OpT3News         Op = "t3_news"          // adapter → broker
 	OpT3NewsTaken    Op = "t3_news_taken"    // broker → adapter
+	OpT3Queued       Op = "t3_queued"        // adapter → broker (thread conn): update or clear an in-memory waiting card (only when broker accepts CapabilityT3Queued)
 	OpT3Adapter      Op = "t3_adapter"       // `c3-broker t3` → broker
 	OpT3AdapterReply Op = "t3_adapter_reply" // broker → `c3-broker t3`
 )
@@ -176,6 +177,17 @@ type T3News struct {
 type T3NewsTaken struct {
 	Op Op     `json:"op"` // = OpT3NewsTaken
 	ID string `json:"id"`
+}
+
+// T3QueuedMsg tells the broker about an owner's Telegram message currently queued in T3 behind an active turn,
+// or (when RunID is empty) that no such message waits any more so any open waiting card can be dismissed.
+type T3QueuedMsg struct {
+	Op           Op     `json:"op"` // = OpT3Queued
+	Chat         string `json:"chat"`
+	RunID        string `json:"run_id,omitempty"`
+	Preview      string `json:"preview,omitempty"`
+	Count        int    `json:"count,omitempty"`
+	RestartsTurn bool   `json:"restarts_turn,omitempty"`
 }
 
 // T3AdapterReq asks the broker for the state of c3-t3-adapter. With Restart it first ends the one that runs

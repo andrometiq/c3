@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -87,6 +88,9 @@ func (r *runner) actOnWaiting(ctx context.Context, request ipc.T3Request, answer
 	if err != nil {
 		return err
 	}
+	r.mu.Lock()
+	drivers := maps.Clone(r.drivers)
+	r.mu.Unlock()
 	undo := func() {}
 	saved := m.change(func() {
 		working, chat, message := m.latest(isAtWork), m.chatAt(request.Chat), m.messages[m.runs[request.Item].UserMessageID]
@@ -108,7 +112,11 @@ func (r *runner) actOnWaiting(ctx context.Context, request ipc.T3Request, answer
 		default:
 			delete(command, "runId")
 			command["type"], command["queuedRunId"], command["targetRunId"] = "queued-message.promote-to-steer", request.Item, working
-			answer.Text = "✅ It goes into the turn at work."
+			if restartsOnSteer(m.activeDriver(working, drivers)) {
+				answer.Text = "✅ Interrupting the current turn and sending it now."
+			} else {
+				answer.Text = "✅ It goes into the turn at work."
+			}
 		}
 		if err == nil && chat.isOurs(message.ID) { // the agent's last words are for it, even if it has replied to an earlier one
 			was := chat.Pending
@@ -127,4 +135,114 @@ func (r *runner) actOnWaiting(ctx context.Context, request ipc.T3Request, answer
 		_ = m.change(undo)
 	}
 	return err
+}
+
+// restartsOnSteer reports whether steering into a running turn interrupts and restarts the turn
+// (Antigravity, ACP, and other non-native-steer drivers) rather than steering natively (Claude Code, Codex).
+func restartsOnSteer(driver string) bool {
+	return driver != "claudeAgent" && driver != "codex"
+}
+
+// activeDriver resolves the driver of the active run. The caller holds the store's lock.
+func (m *member) activeDriver(working string, drivers map[string]string) string {
+	if working == "" {
+		return ""
+	}
+	run := m.runs[working]
+	return cmp.Or(
+		m.agents[run.ProviderThreadID].Driver,
+		drivers[cmp.Or(run.ModelSelection.InstanceID, m.view.thread.ModelSelection.InstanceID)],
+	)
+}
+
+// tellQueued updates or clears the broker's in-memory waiting card for each non-guest Telegram chat
+// whose owner message is currently queued in T3 behind an active turn. It always names and acts on
+// the oldest (next-in-FIFO) queued message, skips pure reaction/tap events, and retries failed writes
+// on the next state change.
+func (m *member) tellQueued() {
+	if !m.canQueueCard {
+		return
+	}
+	places := m.places()
+	var frames []ipc.T3QueuedMsg
+	m.runner.mu.Lock()
+	drivers := maps.Clone(m.runner.drivers)
+	m.runner.mu.Unlock()
+	m.locked(func() {
+		if !m.isKnown || !m.isCurrent {
+			return
+		}
+		if m.queuedNoted == nil {
+			m.queuedNoted = map[string]ipc.T3QueuedMsg{}
+		}
+		maps.DeleteFunc(m.queuedNoted, func(route string, _ ipc.T3QueuedMsg) bool {
+			_, isHeld := places[route]
+			return !isHeld || m.chatAt(route) == nil
+		})
+		maps.DeleteFunc(m.seededQueued, func(id string, _ bool) bool { return m.runs[id].Status != "queued" })
+		maps.DeleteFunc(m.notedMsgs, func(msgID string, _ bool) bool {
+			if m.messages[msgID].ID == "" {
+				return false
+			}
+			for _, run := range m.runs {
+				if run.Status == "queued" && run.UserMessageID == msgID {
+					return false
+				}
+			}
+			return true
+		})
+		working := m.latest(isAtWork)
+		restarts := restartsOnSteer(m.activeDriver(working, drivers))
+		for _, chat := range m.Chats {
+			if _, isHeld := places[chat.Route]; !isHeld {
+				continue
+			}
+			prev := m.queuedNoted[chat.Route]
+			var queued []t3.Run
+			if working != "" && chat.isTelegram() && !chat.mayHaveGuests() && !m.isMuted && !m.isShut(chat) {
+				for _, run := range m.runs {
+					msg := m.messages[run.UserMessageID]
+					isAuto := msg.DelegatedCompletion.ParentRunID != "" || msg.Notification.Source.Kind != ""
+					if run.Status == "queued" && !run.QueueHeld && run.SteerWhenReadyRunID == "" &&
+						msg.ID != "" && chat.isOurs(run.UserMessageID) && isOwnID(run.UserMessageID) &&
+						!isAuto && !m.seededQueued[run.ID] && !m.notedMsgs[run.UserMessageID] {
+						queued = append(queued, run)
+					}
+				}
+				slices.SortFunc(queued, func(a, b t3.Run) int {
+					return cmp.Or(cmp.Compare(a.QueuePosition, b.QueuePosition), cmp.Compare(a.Ordinal, b.Ordinal))
+				})
+			}
+			if len(queued) == 0 {
+				if prev.RunID != "" {
+					frames = append(frames, ipc.T3QueuedMsg{Op: ipc.OpT3Queued, Chat: chat.Route})
+				}
+				continue
+			}
+			head := queued[0]
+			preview := oneLine(linkOfNote.ReplaceAllString(m.messages[head.UserMessageID].Text, ""), 80)
+			next := ipc.T3QueuedMsg{
+				Op:           ipc.OpT3Queued,
+				Chat:         chat.Route,
+				RunID:        head.ID,
+				Preview:      preview,
+				Count:        len(queued),
+				RestartsTurn: restarts,
+			}
+			if prev == next {
+				continue
+			}
+			frames = append(frames, next)
+		}
+	})
+	for _, frame := range frames {
+		if m.conn.WriteJSON(frame) == nil {
+			m.locked(func() {
+				if m.queuedNoted == nil {
+					m.queuedNoted = map[string]ipc.T3QueuedMsg{}
+				}
+				m.queuedNoted[frame.Chat] = frame
+			})
+		}
+	}
 }

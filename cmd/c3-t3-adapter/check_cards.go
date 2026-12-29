@@ -38,7 +38,7 @@ func (l *lab) checkCards() error {
 		{"allowed", func() error { return l.bot.Taps(1, "Allow") }, "✅ Allowed ·", "RAN-allowed"},
 		{"denied", func() error { return l.bot.Taps(1, "Deny") }, "❌ Denied ·", "REFUSED-denied"},
 		{"desk", func() error { return l.acceptInT3("touch desk") }, "✅ Allowed in T3 Code ·", "RAN-desk"},
-		{"message", func() error { l.bot.Says(1, "Never mind that. Reply with exactly: INSTEAD."); return nil }, "⏹ A message came instead, not run ·", "INSTEAD"},
+		{"message", func() error { l.bot.Says(1, "/now Never mind that. Reply with exactly: INSTEAD."); return nil }, "⏹ A message came instead, not run ·", "INSTEAD"},
 	} {
 		command := "touch " + step.file
 		card := l.commandCard(command)

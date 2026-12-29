@@ -211,6 +211,9 @@ func (b *Broker) HandleConn(nc net.Conn) {
 	defer func() {
 		stub.MarkDisconnected()
 		b.cancelAuto(stub, nil, "adapter disconnected")
+		if stub.CLI == "t3" && stub.Thread != "" {
+			go b.clearQueuedCardsForStub(stub)
+		}
 		if isPIDAlive(stub.PID) {
 			b.attempts.release(stub, "disconnect", time.Now())
 			log.Printf("conn-drop: cli=%s pid=%d cwd=%q conn=%d (claims preserved while pid alive)",
@@ -330,6 +333,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.noteIdle(stub, raw)
 		case ipc.OpWorkUpdate:
 			b.takeWork(stub, raw)
+		case ipc.OpT3Queued:
+			b.handleT3Queued(stub, raw)
 		case ipc.OpFetchTake:
 			b.handleFetchTake(stub, raw)
 		case ipc.OpObserve:

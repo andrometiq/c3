@@ -320,7 +320,7 @@ func TestAMessageWhileAnAnswerIsOnItsWay(t *testing.T) {
 	chat.tapOn(1, "allow")
 	<-isSent
 	server.tell(approvalItem("a", "command", 11, "git push"))
-	chat.push(message(2, "hold on"))
+	chat.push(message(2, "/now hold on"))
 	settle()
 	count := len(server.texts())
 	close(isTaken)
@@ -350,7 +350,7 @@ func TestTheNextQuestionAfterAMessage(t *testing.T) {
 	server.tell(asksFor("a", 10, "git add")...)
 	const card = "run this command: git add"
 	expect(t, server, chat, []string{card}, []string{})
-	chat.push(message(2, "do something else"))
+	chat.push(message(2, "/now do something else"))
 	waitForTexts(t, server, 2)
 	server.tell(approvalItem("a", "command", 11, "git push"))
 	expect(t, server, chat, []string{card, "#1 not_run A message came instead", takenText}, []string{"a decline" + wroteInstead})

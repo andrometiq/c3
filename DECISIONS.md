@@ -3,6 +3,54 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D066: T3 mid-turn messages queue by default, with /now barge-in and an in-memory waiting card
+
+**Date:** 2026-12-29
+
+**Decision:** in T3 Code, an ordinary mid-turn chat message omits
+`deliveryIntent` under `queue_after_active` so T3 queues it behind the active
+turn instead of steering or restarting the agent, and leaves open approvals
+untouched. When the thread is idle, it starts immediately as before.
+
+An operator who wants to barge into the running turn prefixes the message with
+`/now <message>` (or `/now` with attachments/album). `/now` sets
+`deliveryIntent: "auto"`, keeps all parts of a merged burst or photo album
+together in one handover (while staying separate from unrelated messages queued
+across `/sleep`), and declines open approvals on that turn only when the `/now`
+message was written after the approval appeared in chat (`CameAt`). `/now`
+starts immediately when idle, waits in the sleep queue like any other message
+while `/sleep` is on, and is ignored for guests, board page scripts (owner
+board comments still count as the owner's), and forwards.
+
+When an owner's non-event Telegram message queues behind an active turn in a
+non-guest chat, `c3-t3-adapter` signals the broker (`OpT3Queued`) with the
+oldest (next-in-FIFO) queued run, a short one-line preview, the queued count,
+and whether the active driver restarts on steer. The broker posts one
+in-memory waiting card per route showing the preview and count, with
+driver-aware promote (**⚡ Steer now** for Claude Code and Codex;
+**⚡ Interrupt & send** for Antigravity, ACP, and other restart-on-steer
+drivers) and **🗑 Cancel**, reusing `/t3 waiting`'s `T3SendNow` and
+`T3TakeOut` actions. A refused tap keeps the card live and clickable with an
+alert; only success or the run leaving T3's queue retires it, after which any
+next remaining queued run gets a fresh card. Active waiting cards have no
+10-minute expiry: they stay live until the run leaves the queue, the route
+disconnects or changes holder, or the broker performs an ordered stop (which
+deletes open cards, falling back to `"⏳ Still waiting — use /t3 waiting."` if
+deletion fails). The card's message id is kept in memory only — the third
+owner-approved exception to `AGENTS.md`'s chat-notices rule.
+
+This amends D051 ("A message goes into the turn at work") and D055 ("An
+approval that is open at waking is declined by what goes in, as by any
+message").
+
+**Why:** steering a running turn by default interrupts or restarts agents like
+Antigravity and ACP mid-work and surprises operators who only wanted to queue
+a follow-up thought, while also auto-declining open approvals. Queueing by
+default makes mid-turn messages safe across every T3 driver, `/now` keeps
+deliberate barge-in one prefix away, and the in-memory waiting card makes
+promoting or cancelling the next queued message one tap without introducing a
+durable sent-message store.
+
 ## D065: Pragmatic minor vs. patch release versioning
 
 **Date:** 2026-12-28
@@ -379,6 +427,9 @@ hold (1,000 messages or 90 days). C3 doesn't end the agent or its background
 work, and a turn that T3 or the agent begins by itself runs. An approval that is
 open at waking is declined by what goes in, as by any message.
 
+**Amended 2026-12-29:** Ordinary messages queue behind an active turn and leave
+open approvals intact; only `/now` declines an open approval (D066).
+
 ## D054: A terminal session goes on in T3 as one thread, and in one place at a time
 
 **Date:** 2026-12-26
@@ -568,6 +619,9 @@ A yes counts only for the text on the card that was tapped, and nothing written
 before a question is its answer: both would be a word that nobody gave.
 
 **Amended 2026-12-26:** Every approval of every agent gets a card (D060).
+
+**Amended 2026-12-29:** Mid-turn messages queue by default under
+`queue_after_active`; `/now` barges into the turn at work (D066).
 
 ## D050: Everybody but the operators is a guest, and guests can only write
 

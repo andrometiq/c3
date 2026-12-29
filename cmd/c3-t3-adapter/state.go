@@ -268,6 +268,7 @@ type handover struct {
 	IsTap bool // a tap on Allow, in C3's own words
 
 	IsFresh bool `json:",omitempty"` // it starts with an empty context
+	IsNow   bool `json:",omitempty"` // explicit /now barge-in into the turn at work
 
 	Agent      string // whom it was written for: only that one has the rules then
 	Rules      string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own

@@ -93,16 +93,21 @@ type member struct {
 
 	caps map[string]*c3types.Capabilities // of the channels that the broker told of, by name; under the store's lock
 
-	pushed    []*ipc.InboundMsg // not handed over yet; under the store's lock
-	wakes     []pendingWake     // OpSessionAwake waiting behind pushes that arrived before it; under the store's lock
-	isKnown   bool              // T3 has told what the thread holds
-	isClaimed bool              // the broker has said which chats it has, if any
-	blocked   *t3.CallError     // why it doesn't
-	hasWork   chan struct{}     // a message to T3, or a change that may let one through
-	hasWords  chan struct{}     // something in the outbox
-	awaySince time.Time         // messages wait and T3 isn't there
-	lastUsed  time.Time         // by its agent's tools, or for /t3
-	reports   map[string]report // of the thread's calls, by their ids (witness.go); under the store's lock
+	pushed         []*ipc.InboundMsg          // not handed over yet; under the store's lock
+	wakes          []pendingWake              // OpSessionAwake waiting behind pushes that arrived before it; under the store's lock
+	isKnown        bool                       // T3 has told what the thread holds
+	isClaimed      bool                       // the broker has said which chats it has, if any
+	blocked        *t3.CallError              // why it doesn't
+	hasWork        chan struct{}              // a message to T3, or a change that may let one through
+	hasWords       chan struct{}              // something in the outbox
+	awaySince      time.Time                  // messages wait and T3 isn't there
+	lastUsed       time.Time                  // by its agent's tools, or for /t3
+	reports        map[string]report          // of the thread's calls, by their ids (witness.go); under the store's lock
+	queuedNoted    map[string]ipc.T3QueuedMsg // last waiting-card state sent to broker, by chat route; under the store's lock
+	seededQueued   map[string]bool            // queued run IDs already present in the first live snapshot; under the store's lock
+	hasSeenCurrent bool                       // true once the initial live snapshot has been processed; under the store's lock
+	notedMsgs      map[string]bool            // message IDs dispatched solely from isNoted events; under the store's lock
+	canQueueCard   bool                       // the broker accepts CapabilityT3Queued
 	cards
 	teller
 }
@@ -267,7 +272,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -284,7 +289,7 @@ func (m *member) connectThread() error {
 	if ack.Capabilities != nil {
 		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
 	}
-	m.protocol, m.isHeard = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork)
+	m.protocol, m.isHeard, m.canQueueCard = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Queued)
 	m.session.BrokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
 	if err := m.claim(); err != nil {
 		return err
@@ -743,6 +748,17 @@ func (m *member) take(update t3.Update) error {
 		m.isMuted = off[t3.Forwarding] != ""
 		m.noteEarlier(update)
 		m.apply(update, time.Now())
+		if !m.hasSeenCurrent && m.isCurrent {
+			m.hasSeenCurrent = true
+			if m.seededQueued == nil {
+				m.seededQueued = map[string]bool{}
+			}
+			for id, run := range m.runs {
+				if run.Status == "queued" {
+					m.seededQueued[id] = true
+				}
+			}
+		}
 		if folderChecked {
 			switch {
 			case folderFailed:

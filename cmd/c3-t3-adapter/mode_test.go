@@ -75,7 +75,7 @@ func TestFullAccessFromThePageDuringATurn(t *testing.T) {
 		a.says("one")
 		a.settled()
 		a.full(laterFullText)
-		a.says("two") // into the turn at work
+		a.says("/now two") // into the turn at work
 		a.took("one", "two")
 		a.endTurn()
 		a.says("three")

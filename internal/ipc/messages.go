@@ -462,6 +462,9 @@ const CapabilityRoutes = "routes:1"
 // CapabilityWork is the hello capability of a broker that takes OpWorkUpdate.
 const CapabilityWork = "work:1"
 
+// CapabilityT3Queued is the hello capability of a broker that takes OpT3Queued.
+const CapabilityT3Queued = "t3_queued:1"
+
 // CapabilityTurns is the hello capability of an adapter that says when its
 // session is in a turn, and of a broker that then keeps taps back.
 const CapabilityTurns = "turns:1"

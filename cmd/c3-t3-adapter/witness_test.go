@@ -288,7 +288,7 @@ func TestAMessageWhileAFileChangeIsAsked(t *testing.T) {
 			server.tell(itemOf("b", kind, 11, "")) // one batch
 			server.tell(claudeAsks("a", 12, "file-change", "x.go", itemOf("a", kind, 10, ""))...)
 			expect(t, server, chat, []string{"Edit in /work: " + edit}, []string{})
-			chat.push(message(3, "wait"))
+			chat.push(message(3, "/now wait"))
 			waitForTexts(t, server, 2)
 			lines, answers := []string{"Edit in /work: " + edit, "#1 not_run A message came instead"}, []string{"a decline" + wroteInstead}
 			expect(t, server, chat, lines, answers)

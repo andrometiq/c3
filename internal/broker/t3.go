@@ -37,10 +37,16 @@ type t3Adapter struct {
 
 	calls t3Calls
 
-	cardsMu sync.Mutex // never held over a call to Telegram
-	cards   map[string]*t3Card
-	made    int              // cards so far
-	newest  map[RouteKey]int // the number of a chat's last card, news aside
+	cardsMu     sync.Mutex // never held over a call to Telegram
+	cards       map[string]*t3Card
+	made        int                      // cards so far
+	newest      map[RouteKey]int         // the number of a chat's last card, news aside
+	queuedLocks map[RouteKey]*sync.Mutex // per-chat serialization for waiting-card Telegram calls; map guarded by cardsMu
+	queuedCards map[RouteKey]*t3Card     // open in-memory waiting card per chat; guarded by cardsMu
+	queuedGen   map[RouteKey]uint64      // monotonic generation per chat; guarded by cardsMu
+	queuedBy    map[RouteKey]string      // thread ID of latest queued-card update per chat; guarded by cardsMu
+	queuedStop  bool                     // broker is stopping; no new waiting cards; guarded by cardsMu
+	queuedEnds  sync.WaitGroup           // in-flight waiting-card sends and dismissals waited on by stopQueuedCards
 }
 
 var (
@@ -295,6 +301,7 @@ type t3Card struct {
 	page        *t3Page           // what is known of the thread that has the chat, once somebody looked
 	commands    *commandList      // of the thread's agent, on the card for /commands
 	steps       *stepList         // of that agent, on the card for looking closer
+	queued      *t3QueuedCard     // compact one-tap waiting card for a message queued behind an active turn
 	markup      c3types.Markup    // none if empty
 	asked       t3Question        // before an act on that thread
 	shown       int               // how many views it has had: one that took long to make doesn't replace a later one
@@ -655,12 +662,15 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 	if b.t3.newest == nil {
 		b.t3.newest = map[RouteKey]int{}
 	}
-	if !card.isNews {
+	isMenu := !card.isNews && card.queued == nil
+	if isMenu {
 		b.t3.newest[card.target] = max(card.number, b.t3.newest[card.target])
 	}
 	for old, other := range b.t3.cards {
-		if other.target == card.target && other.number < card.number && !card.isNews && !other.isNews || time.Now().After(other.expireAt) {
-			if delete(b.t3.cards, old); other.steps != nil {
+		otherIsMenu := !other.isNews && other.queued == nil
+		if other.target == card.target && other.number < card.number && isMenu && otherIsMenu || !other.expireAt.IsZero() && time.Now().After(other.expireAt) {
+			delete(b.t3.cards, old)
+			if other.steps != nil {
 				other.steps.closes.Reset(0)
 			}
 		}
@@ -672,7 +682,7 @@ func (b *Broker) showT3Card(card *t3Card, view func(id string) (string, [][]c3ty
 func (b *Broker) t3CardOf(id string) *t3Card {
 	b.t3.cardsMu.Lock()
 	defer b.t3.cardsMu.Unlock()
-	if card := b.t3.cards[id]; card != nil && time.Now().Before(card.expireAt) {
+	if card := b.t3.cards[id]; card != nil && (card.expireAt.IsZero() || time.Now().Before(card.expireAt)) {
 		return card
 	}
 	return nil
@@ -754,11 +764,29 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 		go b.showT3List(card, id, card.shown, req, choice)
 		return
 	}
+	if card.queued != nil {
+		if choice != t3PickNow && choice != t3PickOut {
+			b.answerPermCallback(chat, tap.CallbackID, t3AnswerGone, true)
+			return
+		}
+		if choice == t3PickNow && b.isAsleepByNow(b.threadOf(card), false) {
+			b.answerPermCallback(chat, tap.CallbackID, "😴 The thread sleeps. Send /wake first.", true)
+			return
+		}
+		if card.queued.inFlight {
+			b.answerPermCallback(chat, tap.CallbackID, "Already working on it…", false)
+			return
+		}
+		card.queued.inFlight = true
+		runID := card.queued.runID
+		go b.actOnQueued(card, id, choice, runID, tap.CallbackID)
+		return
+	}
 	act, agreed := choice, ""
 	if choice == t3PickAnyway {
 		act, agreed = question.act, question.asked
 	}
-	if doing := t3Acts[act]; doing.action != "" && card.thread != "" {
+	if doing := t3Acts[act]; doing.action != "" && act != t3PickNow && act != t3PickOut && card.thread != "" {
 		b.useUpT3Card(id)
 		b.answerPermCallback(chat, tap.CallbackID, doing.now, false)
 		go b.actOnT3(card, act, agreed, "")
@@ -796,8 +824,15 @@ func (b *Broker) resolveT3Card(chat RouteKey, tap *c3types.CallbackEvent) {
 func (b *Broker) useUpT3Card(id string) {
 	b.t3.cardsMu.Lock()
 	defer b.t3.cardsMu.Unlock()
-	if card := b.t3.cards[id]; card != nil && card.steps != nil {
-		card.steps.closes.Stop()
+	if card := b.t3.cards[id]; card != nil {
+		if card.steps != nil {
+			card.steps.closes.Stop()
+		}
+		if card.queued != nil {
+			if b.t3.queuedCards[card.target] == card {
+				delete(b.t3.queuedCards, card.target)
+			}
+		}
 	}
 	delete(b.t3.cards, id)
 }

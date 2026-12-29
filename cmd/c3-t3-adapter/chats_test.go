@@ -1368,7 +1368,7 @@ func TestGuestsStayKnownWhenTheirChatIsLost(t *testing.T) {
 	loseAndTakeBack(t, a.chat, a.adapter, false, settle)
 	withMore(t, a.chat, a.member(), board(12))
 	a.comments("salaries")
-	a.says("news")
+	a.says("/now news")
 	if last := a.server.last(); last["deliveryIntent"] == "auto" {
 		t.Errorf("the chat with guests shares the board's turn: %v", last)
 	}
