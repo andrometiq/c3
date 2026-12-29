@@ -89,6 +89,7 @@ type hookEnv struct {
 	attachmentDirs []string      // the attachment caches a Read's file is checked against
 	ownerPresence  func() string // parent agy's active presence conversation id (Linux)
 	t3Thread       string        // the thread of T3 Code that this agent works for; "" outside T3
+	forceT3        bool          // true when invoked explicitly with --t3 by T3's c3-t3 plugin
 }
 
 // AgyOwnerPresenceTestHook overrides parent Antigravity presence-lock lookup in

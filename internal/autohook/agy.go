@@ -88,6 +88,27 @@ func RunAgyPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, atta
 	}()
 	env := defaultEnv(PermissionDeniedBudget)
 	env.attachmentDirs = attachmentDirs
+	env.t3Thread = agyT3Thread()
+	runAgyPreToolUseWithWriter(stdin, w, socketPath, env)
+}
+
+// RunAgyT3PreToolUse implements `c3-broker agy-pretooluse-hook --t3` for C3's
+// hooks-only c3-t3 Antigravity plugin installed in T3 Code profiles. It ALWAYS
+// stays on the T3 path (never falling back to standalone Antigravity Telegram
+// approval cards or denies), even if ANTIGRAVITY_APP_DATA_DIR is absent from
+// hook subprocesses.
+func RunAgyT3PreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, attachmentDirs ...string) {
+	w := &agyDecisionWriter{out: stdout}
+	defer func() {
+		_ = recover()
+		if !w.written {
+			_ = w.write(AgyPassThroughOutput)
+		}
+	}()
+	env := defaultEnv(PermissionDeniedBudget)
+	env.attachmentDirs = attachmentDirs
+	env.forceT3 = true
+	env.t3Thread = strings.TrimSpace(os.Getenv("T3CODE_THREAD_ID"))
 	runAgyPreToolUseWithWriter(stdin, w, socketPath, env)
 }
 
@@ -123,6 +144,21 @@ func runAgyPreToolUseWithWriter(stdin io.Reader, w *agyDecisionWriter, socketPat
 	in, ok := readAgyHookInput(stdin, now.Add(min(agyStdinReadBudget, env.budget)))
 	if !ok {
 		_ = w.write(AgyPassThroughOutput)
+		return
+	}
+	if env.forceT3 {
+		if env.t3Thread == "" {
+			_ = w.write(AgyPassThroughOutput)
+			return
+		}
+		runAgyT3PreToolUse(in, w, socketPath, env, now)
+		return
+	}
+	if env.t3Thread == "" {
+		env.t3Thread = agyT3ThreadForInput(in)
+	}
+	if env.t3Thread != "" {
+		runAgyT3PreToolUse(in, w, socketPath, env, now)
 		return
 	}
 	sessionID := strings.TrimSpace(in.RootConversationID)
@@ -272,6 +308,7 @@ func checkAgyAttachment(socketPath string, callCtx ipc.AutoCallContext, toolUseI
 		ToolUseID:       toolUseID,
 		InputHash:       inputHash,
 		AttachmentPath:  attPath,
+		T3Thread:        env.t3Thread,
 	}
 	if conn.WriteJSONContext(conn.ctx, req) != nil {
 		return false

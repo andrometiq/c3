@@ -795,22 +795,47 @@ func (c *conversation) latest(isWanted func(t3.Run) bool) string {
 	return found.ID
 }
 
+// hasWorkAfter reports whether any non-reply tool or agent work item ran in run
+// after the given item ordinal, so an earlier progress/buttons reply does not
+// suppress a real closing answer produced after subsequent work.
+func (c *conversation) hasWorkAfter(run string, after int64) bool {
+	for _, item := range c.items {
+		if item.RunID != run || item.Ordinal <= after {
+			continue
+		}
+		switch item.Type {
+		case "command_execution", "file_change", "file_search", "web_search", "subagent":
+			return true
+		case "dynamic_tool":
+			if !isOurReplyTool(item.ToolName) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isReplied says whether the agent answered the last chat message of a run itself with a text reply (or a board
 // page publish), in this run or before a restart or a usage limit cut it. A message that came later but went into
 // another run changes nothing. A reply before background work ended doesn't count: that result is still news. A
 // media-only reply with empty text and no captions on a non-board chat is not recorded as Replied so the agent's
-// text answer still passes on. When Antigravity was given askedForTools for a non-board run, a tool reply (e.g.
-// with buttons or a non-project file) does not suppress the agent's closing answer.
+// text answer still passes on. When Antigravity was given askedForTools for a non-board run, a manually-approved
+// tool reply does not suppress the agent's closing answer; a hook-approved direct reply suppresses closing text
+// only when no further tool/work item ran after that reply.
 func (c *conversation) isReplied(chat *chatState, run string) bool {
-	if c.isAskedRun(chat, run) {
-		return false
-	}
+	asked := c.isAskedRun(chat, run)
+	orig := run
 	for seen := map[string]bool{}; run != "" && !seen[run]; run = continued(c.runs[run]) {
 		if c.messages[chat.Pending].RunID == run && !c.isUnread(chat.Pending) && !c.isTooLate(chat, run) {
 			return false
 		}
 		if chat.Replied == run {
-			return true
+			if !asked {
+				return true
+			}
+			if chat.DirectReplied == run && !c.hasWorkAfter(run, chat.DirectRepliedAt) && (orig == run || !c.hasWorkAfter(orig, 0)) {
+				return true
+			}
 		}
 		seen[run] = true
 	}

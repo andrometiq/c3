@@ -3,6 +3,81 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D068: Hooks-only Antigravity PreToolUse plugin and broker policy for T3 Code
+
+**Date:** 2026-12-29
+
+**Decision:** `c3-broker t3 on` installs a hooks-only Antigravity plugin
+(`config/plugins/c3-t3/{plugin.json, hooks.json}`, no `mcp_config.json`,
+timeout 5 s) into every safe Antigravity profile under
+`<T3CODE_HOME>/userdata/providers/antigravity/*/` (skipping individual
+symlinked profiles or foreign `c3-t3` plugins with warnings instead of blocking
+other T3 agents; `c3-broker t3 off` removes C3's files idempotently even after
+partial installs or extra user files, and `c3-broker t3 status` reports
+installed/missing/outdated profiles and warnings). The hook invokes
+`c3-broker agy-pretooluse-hook --t3` on `read_file`, `run_command`,
+`mcp_c3_t3_.*`, and `call_mcp_tool`.
+
+With `--t3` (or when both `T3CODE_THREAD_ID` is non-empty and either
+`ANTIGRAVITY_APP_DATA_DIR` ends in `antigravity-acp` or stdin's
+`artifactDirectoryPath` lies under `antigravity-acp/brain/`), keeping
+standalone `antigravity-cli` sessions strictly separate even inside a T3
+terminal, the hook NEVER opens standalone Telegram approval cards and NEVER
+denies calls; it returns `{"decision":"auto_approve"}` only on an explicit
+broker match and otherwise passes through `{"decision":"allow"}` to T3's own
+approval flow:
+- **Attachment reads:** `read_file` of a regular file in C3's attachment cache
+  that this live T3 thread downloaded (`fetchedBy(t3Threads, T3Thread, path)`).
+- **C3's own non-media T3 tools (`c3_t3.*`):** exact closed non-routing tool
+  set (`mcptools.AgyT3Tools`: `reply`, `ask`, `react`, `edit_message`, `poll`,
+  `stop_poll`, `download_attachment`, `retranscribe`, `upload_link`, `watch`;
+  never `attach`, `detach`, or `output`, never any case-insensitive
+  `asked_to_send` key, and never `reply` carrying non-empty `media`, which
+  stays governed by D058's `[📎 ...]` project-folder path or normal approval).
+  Guarded against shadowing of `c3_t3` across workspace roots
+  (`.agents`/`.agent`/`_agents`/`_agent`, refusing symlinks) and profile config
+  roots (`GEMINI_HOME/config`, `ANTIGRAVITY_APP_DATA_DIR/../config`,
+  `artifactDirectoryPath/../../config`, `PLUGIN_ROOT/../..`, following T3's
+  symlink for `mcp_config.json`/`mcp.json` and parsing JSONC/empty files) for
+  both `mcp_config.json` and `mcp.json`, rejecting any server whose sanitized
+  name (lower-cased with every character outside `[a-z0-9]` mapped to `_`,
+  deliberately stricter than Antigravity's `sanitizeMcpNameComponent`,
+  including `<plugin>_<server>`) is `c3_t3` or a prefix of `c3_t3_<tool>`
+  (such as `c3`, `c3.t3`, `c3 t3`, or `c3_t3_upload`). Non-media calls auto-approve for any
+  live attached T3 thread with a confirmed route regardless of permission mode.
+  When the hook auto-approves `c3_t3.reply`, the broker notifies the thread
+  (`OpT3HookReply`) so `c3-t3-adapter` suppresses duplicate closing text when
+  no further tool or work item ran after that reply (while still forwarding
+  real closing answers produced after later work and trailing `[📎 ...]`
+  files).
+- **Owner-configured allowlists (`agy_allow_commands`, `agy_allow_read_roots`):**
+  evaluated on T3 Antigravity threads whenever `auto_mode_approval.enabled` is
+  `true` (without requiring `agy_relay: true`, since no standalone cards are
+  opened), strictly gated on a live confirmed non-guest T3 stub AND a
+  fail-closed adapter signal `OpT3Policy` (`t3_policy:1`) acknowledged via
+  `OpT3PolicyAck` that is `true` ONLY when the T3 stream is live (`isCurrent`),
+  `runtimeMode == "auto"`, the thread is not archived/deleted, at least one
+  non-leaving chat is attached and none may have guests, no non-owner
+  (guest/board-page) message is being dispatched, unseen, in-doubt (`Trying`),
+  queued, or pending, no active run is bound to a guest or board page, AND an
+  owner-started run (`isOwners(working)`) is actively running (excluding idle,
+  scheduled, agent-started, continuation, unknown-message, guest, and
+  board-page turns). Before dispatching any
+  non-owner turn, `c3-t3-adapter` waits for `OpT3PolicyAck{false}` (failing
+  closed on timeout) so a queued tool call on the broker connection cannot
+  leave policy open during the turn.
+
+**Why:** T3 launches Antigravity with an isolated `--gemini-dir` profile whose
+`config/plugins/` is empty (while symlinking `config/mcp_config.json` to
+`~/.gemini/config/mcp_config.json`), so `~/.gemini/config/plugins/c3/hooks.json`
+never loads in T3. As a result, Antigravity on T3 `Auto` prompted on every
+`BypassSandbox` command, every C3 MCP tool call, and every downloaded
+attachment read. Installing a minimal hooks-only `c3-t3` plugin per T3 profile
+with explicit `--t3` mode and evaluating C3's existing fail-closed policy
+against the live T3 thread stub brings T3 Antigravity `Auto` ergonomics to
+parity without requiring `Full access`, widening D058 file exfiltration, or
+risking duplicate approval cards or duplicate chat replies.
+
 ## D067: Owner-only "Allow for session" on T3 approval cards
 
 **Date:** 2026-12-29

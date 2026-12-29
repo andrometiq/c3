@@ -42,6 +42,9 @@ func (f *autoFixture) startHookCLI(t *testing.T, helloCLI string, req ipc.AutoDe
 
 func isolateAgyPresenceForTest(t *testing.T) {
 	t.Helper()
+	t.Setenv("T3CODE_THREAD_ID", "")
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	t.Setenv("GEMINI_HOME", t.TempDir())
 	prev := autohook.AgyOwnerPresenceTestHook
 	autohook.AgyOwnerPresenceTestHook = func() string { return "" }
 	t.Cleanup(func() { autohook.AgyOwnerPresenceTestHook = prev })

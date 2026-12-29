@@ -126,16 +126,18 @@ type chatState struct {
 	Notice    string // the broker's word on a Telegram chat as it was attached: that it has guests
 	HasGuests bool   // and a guest has written there
 
-	Replied   string     // the run in which the agent last replied to it with text
-	RepliedAt int64      // and the last item of that run then
-	SpokeRun  string     `json:",omitempty"` // the run in which the agent last sent any reply (including media-only)
-	Pending   string     // the message handed over since then, by T3's id for it
-	Trying    *handover  // one that T3 may or may not have
-	Asked     []asked    // the messages from here that T3 was given, newest last
-	Said      []string   // the items that were passed on or told about, newest last
-	Answers   []string   // the requests answered here, newest last
-	Closed    []string   // the requests and blocked commands that can't be decided here any more, newest last
-	Outbox    []outgoing // not sent yet
+	Replied         string     // the run in which the agent last replied to it with text
+	RepliedAt       int64      // and the last item of that run then
+	SpokeRun        string     `json:",omitempty"` // the run in which the agent last sent any reply (including media-only)
+	DirectReplied   string     `json:",omitempty"` // the run in which a hook-approved text reply answered directly without prompting
+	DirectRepliedAt int64      `json:",omitempty"` // and the last item of that run when that hook-approved reply landed
+	Pending         string     // the message handed over since then, by T3's id for it
+	Trying          *handover  // one that T3 may or may not have
+	Asked           []asked    // the messages from here that T3 was given, newest last
+	Said            []string   // the items that were passed on or told about, newest last
+	Answers         []string   // the requests answered here, newest last
+	Closed          []string   // the requests and blocked commands that can't be decided here any more, newest last
+	Outbox          []outgoing // not sent yet
 
 	Given  map[string]map[string]any // the answers to requests still open, by question
 	CameAt map[string]time.Time      // when each open question came here, by request and card
@@ -179,7 +181,7 @@ func (s *threadState) lose(chat *chatState) {
 	}
 	kept := &chatState{Route: chat.Route, Name: chat.Name, Notice: chat.Notice, HasGuests: chat.HasGuests, NeedsSheet: true, Agent: chat.Agent,
 		Trying: chat.Trying, StoppedAt: chat.StoppedAt, // else a message goes in twice, or past a /stop
-		Replied: chat.Replied, RepliedAt: chat.RepliedAt, SpokeRun: chat.SpokeRun, Pending: chat.Pending, Asked: slices.Clone(chat.Asked), // else an answer comes twice, or as a reply to nothing
+		Replied: chat.Replied, RepliedAt: chat.RepliedAt, SpokeRun: chat.SpokeRun, DirectReplied: chat.DirectReplied, DirectRepliedAt: chat.DirectRepliedAt, Pending: chat.Pending, Asked: slices.Clone(chat.Asked), // else an answer comes twice, or as a reply to nothing
 		Answers: slices.Clone(chat.Answers), Closed: slices.Clone(chat.Closed), // else what was decided there can be decided again
 		Said: slices.Clone(chat.Said), Told: maps.Clone(chat.Told)}
 	// What was put in words comes again, or no answer to it would count. So does a line that wasn't sent yet, or that is

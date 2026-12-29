@@ -29,6 +29,8 @@ func agyTestEnv(budget time.Duration, attachmentDirs ...string) hookEnv {
 
 func startFakeAgyBroker(t *testing.T, handler func(conn *ipc.Conn, hello ipc.HookHelloMsg, frame []byte)) string {
 	t.Helper()
+	t.Setenv("T3CODE_THREAD_ID", "")
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
 	sock := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

@@ -37,3 +37,30 @@ func TestAgyTools_ClosedExactSet(t *testing.T) {
 		t.Fatal("mutating AgyTools() slice altered IsAgyTool results")
 	}
 }
+
+func TestAgyT3Tools_ClosedExactSetExcludesRouting(t *testing.T) {
+	tools := AgyT3Tools()
+	if len(tools) == 0 {
+		t.Fatal("AgyT3Tools() is empty")
+	}
+	seen := make(map[string]bool, len(tools))
+	for _, name := range tools {
+		if name == "" || seen[name] {
+			t.Fatalf("invalid or duplicate tool %q", name)
+		}
+		seen[name] = true
+		if !IsAgyT3Tool(name) {
+			t.Fatalf("IsAgyT3Tool(%q) = false, want true", name)
+		}
+	}
+	for _, excluded := range []string{"attach", "detach", "output", "fetch_queue", "topics", "", "REPLY", "reply_extra", "mcp_c3_t3_reply"} {
+		if IsAgyT3Tool(excluded) {
+			t.Fatalf("IsAgyT3Tool(%q) = true, want false", excluded)
+		}
+	}
+	first := tools[0]
+	tools[0] = "tampered"
+	if IsAgyT3Tool("tampered") || !IsAgyT3Tool(first) {
+		t.Fatal("mutating AgyT3Tools() slice altered IsAgyT3Tool results")
+	}
+}

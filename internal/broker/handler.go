@@ -335,6 +335,8 @@ func (b *Broker) HandleConn(nc net.Conn) {
 			b.takeWork(stub, raw)
 		case ipc.OpT3Queued:
 			b.handleT3Queued(stub, raw)
+		case ipc.OpT3Policy:
+			b.handleT3Policy(conn, stub, raw)
 		case ipc.OpFetchTake:
 			b.handleFetchTake(stub, raw)
 		case ipc.OpObserve:
@@ -398,6 +400,7 @@ func (b *Broker) buildHelloAck(hello ipc.HelloMsg, stub *Stub) ipc.HelloAckMsg {
 	stub.stubMu.Lock()
 	stub.helloAcceptedCaps = slices.Clone(ack.AcceptedCapabilities)
 	stub.stubMu.Unlock()
+	stub.canT3Policy.Store(slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Policy))
 	if len(b.Mappings().Channels) == 0 {
 		ack.NoConfig = true
 	} else if _, ok := b.Mappings().LookupByCwd(hello.CWD); !ok {

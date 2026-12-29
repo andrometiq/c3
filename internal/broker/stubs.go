@@ -40,7 +40,9 @@ type Stub struct {
 	CLI                  string
 	PID                  int
 	CWD                  string
-	Thread               string // immutable hello identity; "" when the process is the session
+	Thread               string      // immutable hello identity; "" when the process is the session
+	t3AgyPolicy          atomic.Bool // T3 adapter signal: true only on active owner auto-mode non-guest state
+	canT3Policy          atomic.Bool // adapter negotiated CapabilityT3Policy
 	ConnID               uint64
 
 	// Conn is opaque from the registry's POV — broker package wires it after

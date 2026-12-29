@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -137,6 +138,10 @@ var hookCommands = map[string]func(){
 		socketPath, err := c3dir.SocketPath()
 		if err != nil {
 			_, _ = io.WriteString(os.Stdout, autohook.AgyPassThroughOutput)
+			return
+		}
+		if slices.Contains(os.Args[2:], "--t3") {
+			autohook.RunAgyT3PreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir, uploadDir)
 			return
 		}
 		autohook.RunAgyPreToolUse(os.Stdin, os.Stdout, socketPath, telegramDir, boardDir, uploadDir)

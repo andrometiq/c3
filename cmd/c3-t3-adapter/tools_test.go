@@ -154,6 +154,7 @@ func (t *testThread) NoteTools(hash string, pid int) {
 	defer t.mu.Unlock()
 	t.tools = append(t.tools, fmt.Sprint(hash, " ", pid))
 }
+func (t *testThread) DiscardHookReply() {}
 func (t *testThread) Replying(_ string, hasText bool) func() error {
 	return func() error {
 		if !hasText {

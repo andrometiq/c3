@@ -477,6 +477,12 @@ const CapabilityT3Queued = "t3_queued:1"
 // outcomes on PermissionSettledMsg.
 const CapabilityPermSession = "perm_session:1"
 
+// CapabilityT3Policy is the hello capability of a broker that takes OpT3Policy
+// (with OpT3PolicyAck) to gate T3 Antigravity PreToolUse policy evaluation
+// (agy_allow_commands and agy_allow_read_roots) and sends OpT3HookReply when a
+// T3 Antigravity hook auto-approves c3_t3.reply.
+const CapabilityT3Policy = "t3_policy:1"
+
 // CapabilityTurns is the hello capability of an adapter that says when its
 // session is in a turn, and of a broker that then keeps taps back.
 const CapabilityTurns = "turns:1"
@@ -1226,6 +1232,10 @@ type AutoDeniedReq struct {
 	ToolInput json.RawMessage `json:"tool_input"`
 	Reason    string          `json:"reason"`
 	BudgetMS  int64           `json:"budget_ms"`
+	// T3Thread is set only when the hook runs inside a T3 Code agent process
+	// (such as Antigravity ACP). The broker evaluates T3 policy against that
+	// live thread's stub and never opens standalone Telegram approval cards.
+	T3Thread string `json:"t3_thread,omitempty"`
 }
 
 // AutoDecision states carried by AutoDecisionMsg.

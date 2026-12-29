@@ -15,6 +15,9 @@ const (
 	OpT3News         Op = "t3_news"          // adapter → broker
 	OpT3NewsTaken    Op = "t3_news_taken"    // broker → adapter
 	OpT3Queued       Op = "t3_queued"        // adapter → broker (thread conn): update or clear an in-memory waiting card (only when broker accepts CapabilityT3Queued)
+	OpT3Policy       Op = "t3_policy"        // adapter → broker (thread conn): update whether T3 Antigravity auto-policy is allowed now (only when broker accepts CapabilityT3Policy)
+	OpT3PolicyAck    Op = "t3_policy_ack"    // broker → adapter (thread conn): acknowledges OpT3Policy once stored on the stub
+	OpT3HookReply    Op = "t3_hook_reply"    // broker → adapter (thread conn): notifies that C3's T3 Antigravity hook auto-approved a non-media c3_t3.reply call
 	OpT3Adapter      Op = "t3_adapter"       // `c3-broker t3` → broker
 	OpT3AdapterReply Op = "t3_adapter_reply" // broker → `c3-broker t3`
 )
@@ -188,6 +191,32 @@ type T3QueuedMsg struct {
 	Preview      string `json:"preview,omitempty"`
 	Count        int    `json:"count,omitempty"`
 	RestartsTurn bool   `json:"restarts_turn,omitempty"`
+}
+
+// T3PolicyMsg tells the broker whether Antigravity T3 auto-policy (owner-configured
+// agy_allow_commands / agy_allow_read_roots) may apply to this thread right now.
+// Defaults to false (fail-closed) on the broker. When Seq > 0, the broker replies
+// with T3PolicyAckMsg after storing the value so fail-closed transitions can wait
+// for confirmation before dispatching non-owner turns to T3.
+type T3PolicyMsg struct {
+	Op             Op     `json:"op"` // = OpT3Policy
+	Seq            uint64 `json:"seq,omitempty"`
+	AllowAgyPolicy bool   `json:"allow_agy_policy"`
+}
+
+// T3PolicyAckMsg confirms that the broker has stored T3PolicyMsg.AllowAgyPolicy
+// on the thread's stub.
+type T3PolicyAckMsg struct {
+	Op             Op     `json:"op"` // = OpT3PolicyAck
+	Seq            uint64 `json:"seq"`
+	AllowAgyPolicy bool   `json:"allow_agy_policy"`
+}
+
+// T3HookReplyMsg informs c3-t3-adapter that C3's T3 Antigravity PreToolUse hook
+// just auto-approved a non-media c3_t3.reply call so the closing text in T3 is
+// not duplicated after the tool reply.
+type T3HookReplyMsg struct {
+	Op Op `json:"op"` // = OpT3HookReply
 }
 
 // T3AdapterReq asks the broker for the state of c3-t3-adapter. With Restart it first ends the one that runs

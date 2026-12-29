@@ -1,10 +1,13 @@
 package broker
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
@@ -97,6 +100,137 @@ func isAgyC3MCPTool(toolName string, toolInput json.RawMessage) bool {
 		return false
 	}
 	return parsed.ServerName == "c3_c3" && mcptools.IsAgyTool(parsed.ToolName)
+}
+
+// handleT3Policy updates whether a live T3 thread stub currently permits
+// Antigravity T3 auto-policy (agy_allow_commands and agy_allow_read_roots).
+// Only honored on T3 thread connections (stub.Thread != ""); malformed frames
+// fail closed to false. When Seq > 0, sends OpT3PolicyAck once stored so the
+// adapter can wait for fail-closed confirmation before dispatching non-owner
+// turns to T3.
+func (b *Broker) handleT3Policy(conn *ipc.Conn, stub *Stub, raw []byte) {
+	if stub == nil || stub.Thread == "" {
+		return
+	}
+	var msg ipc.T3PolicyMsg
+	if ipc.DecodeStrict(raw, &msg) != nil || msg.Op != ipc.OpT3Policy {
+		stub.t3AgyPolicy.Store(false)
+		return
+	}
+	stub.t3AgyPolicy.Store(msg.AllowAgyPolicy)
+	if msg.Seq > 0 && conn != nil {
+		ctx, cancel := context.WithTimeout(b.ctx, 2*time.Second)
+		defer cancel()
+		_ = conn.WriteJSONContext(ctx, ipc.T3PolicyAckMsg{
+			Op:             ipc.OpT3PolicyAck,
+			Seq:            msg.Seq,
+			AllowAgyPolicy: msg.AllowAgyPolicy,
+		})
+	}
+}
+
+// evaluateAgyT3Policy checks immediate PreToolUse policy decisions for
+// Antigravity running inside T3 Code (req.CLI == "agy" && req.T3Thread != "").
+//
+// Unlike standalone Antigravity CLI, T3 Antigravity NEVER opens standalone
+// Telegram approval cards (T3's own approval flow handles anything not
+// policy-allowed), so it does not require auto_mode_approval.agy_relay:
+//   - Non-media C3 T3 own tools (closed mcptools.AgyT3Tools set, excluding
+//     attach/detach/output and any asked_to_send key) auto-approve for any live
+//     attached T3 thread with a confirmed route.
+//   - Media-carrying c3_t3.reply calls NEVER auto-approve here (per D058,
+//     project-folder files on owner turns use trailing [📎 ...] links without a
+//     tool call, while non-project files still prompt).
+//   - Owner-configured agy_allow_commands and agy_allow_read_roots auto-approve
+//     only when settings.Enabled && allowPolicy (active owner-started Auto turn,
+//     no guest chats on the thread, no pending non-owner work, still fail-closed
+//     on shell metacharacters and symlinks).
+func evaluateAgyT3Policy(settings mappings.AutoModeApprovalConfig, req ipc.AutoDeniedReq, hasConfirmedRoute, allowPolicy bool) (outcome, rule string) {
+	if req.CLI != "agy" || req.T3Thread == "" || !hasConfirmedRoute {
+		return "", ""
+	}
+	switch req.Reason {
+	case agyReasonC3MCPTool:
+		tool, hasMedia, ok := parseAgyT3C3MCPTool(req.ToolName, req.ToolInput)
+		if !ok || hasMedia {
+			return "", ""
+		}
+		return ipc.AutoOutcomeAutoApproved, "t3_c3_mcp:" + tool
+	case agyReasonBypassSandbox:
+		if !settings.Enabled || !allowPolicy || req.ToolName != "run_command" {
+			return "", ""
+		}
+		if matched, ok := matchAgyAllowCommand(req.ToolInput, settings.AgyAllowCommands); ok {
+			return ipc.AutoOutcomeAutoApproved, "t3_cmd:" + matched
+		}
+	case agyReasonReadOutsideWS:
+		if !settings.Enabled || !allowPolicy || req.ToolName != "read_file" {
+			return "", ""
+		}
+		if matched, ok := matchAgyAllowReadRoot(req.ToolInput, req.CWD, settings.AgyAllowReadRoots); ok {
+			return ipc.AutoOutcomeAutoApproved, "t3_read_root:" + matched
+		}
+	}
+	return "", ""
+}
+
+// parseAgyT3C3MCPTool validates that (toolName, toolInput) is an exact member
+// of the closed T3 C3 MCP tool set (mcptools.AgyT3Tools) under server "c3_t3",
+// carries a JSON object argument map with no case-insensitive "asked_to_send"
+// key (D058), and reports whether a reply call carries non-empty media.
+func parseAgyT3C3MCPTool(toolName string, toolInput json.RawMessage) (tool string, hasMedia, ok bool) {
+	var argsRaw json.RawMessage
+	if suffix, isEager := strings.CutPrefix(toolName, "mcp_c3_t3_"); isEager {
+		if !mcptools.IsAgyT3Tool(suffix) {
+			return "", false, false
+		}
+		tool, argsRaw = suffix, toolInput
+	} else {
+		if toolName != "call_mcp_tool" {
+			return "", false, false
+		}
+		var raw map[string]json.RawMessage
+		if ipc.DecodeStrict(toolInput, &raw) != nil || raw == nil {
+			return "", false, false
+		}
+		for k := range raw {
+			switch k {
+			case "ServerName", "ToolName", "Arguments":
+			default:
+				return "", false, false
+			}
+		}
+		var parsed struct {
+			ServerName string          `json:"ServerName"`
+			ToolName   string          `json:"ToolName"`
+			Arguments  json.RawMessage `json:"Arguments"`
+		}
+		if ipc.DecodeStrict(toolInput, &parsed) != nil || parsed.ServerName != "c3_t3" || !mcptools.IsAgyT3Tool(parsed.ToolName) {
+			return "", false, false
+		}
+		tool = parsed.ToolName
+		if _, hasArgs := raw["Arguments"]; hasArgs {
+			argsRaw = parsed.Arguments
+		} else {
+			argsRaw = json.RawMessage(`{}`)
+		}
+	}
+	var argsMap map[string]json.RawMessage
+	if ipc.DecodeStrict(argsRaw, &argsMap) != nil || argsMap == nil {
+		return "", false, false
+	}
+	for k, v := range argsMap {
+		if strings.EqualFold(k, "asked_to_send") {
+			return "", false, false
+		}
+		if tool == "reply" && strings.EqualFold(k, "media") {
+			trimmed := bytes.TrimSpace(v)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("[]")) {
+				hasMedia = true
+			}
+		}
+	}
+	return tool, hasMedia, true
 }
 
 func matchAgyAllowCommand(toolInput json.RawMessage, allowCommands []string) (string, bool) {

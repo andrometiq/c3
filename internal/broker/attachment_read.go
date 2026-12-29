@@ -75,7 +75,7 @@ func (b *Broker) isSessionAttachment(req ipc.GrantCheckReq) bool {
 		return false
 	}
 	channelName, isKnown := b.fetchedBy(req.CLI, req.SessionID, req.AttachmentPath)
-	if !isKnown && req.CLI == "claude" && req.T3Thread != "" {
+	if !isKnown && (req.CLI == "claude" || req.CLI == "agy") && req.T3Thread != "" {
 		channelName, isKnown = b.fetchedBy(t3Threads, req.T3Thread, req.AttachmentPath)
 	}
 	if !isKnown {

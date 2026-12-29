@@ -505,11 +505,13 @@ type fakeBroker struct {
 	holder         *ipc.Holder    // who has the web chat, until it is taken over
 	output         string         // the route that the thread chose for all answers
 
-	inTerminals  []ipc.T3Session // what terminals have open, as a thread claims its topic
-	onClaim      func()          // as a thread claims its topic
-	onLost       func()          // before a thread hears that its topic is no longer its own
-	releasedAt   time.Time
-	queuedFrames []ipc.T3QueuedMsg
+	inTerminals   []ipc.T3Session // what terminals have open, as a thread claims its topic
+	onClaim       func()          // as a thread claims its topic
+	onLost        func()          // before a thread hears that its topic is no longer its own
+	releasedAt    time.Time
+	queuedFrames  []ipc.T3QueuedMsg
+	policyFrames  []ipc.T3PolicyMsg
+	holdPolicyAck chan struct{}
 }
 
 func newFakeBroker(t *testing.T) *fakeBroker {
@@ -534,7 +536,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityT3Queued, ipc.CapabilityPermSession}}
+	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityT3Queued, ipc.CapabilityPermSession, ipc.CapabilityT3Policy}}
 	go func() {
 		for {
 			connection, err := listener.Accept()
@@ -583,6 +585,22 @@ func (b *fakeBroker) handle(conn *ipc.Conn, raw []byte) {
 		var msg ipc.T3QueuedMsg
 		if json.Unmarshal(raw, &msg) == nil {
 			b.queuedFrames = append(b.queuedFrames, msg)
+		}
+	case ipc.OpT3Policy:
+		var msg ipc.T3PolicyMsg
+		if json.Unmarshal(raw, &msg) == nil {
+			b.policyFrames = append(b.policyFrames, msg)
+			if msg.Seq > 0 {
+				ack := ipc.T3PolicyAckMsg{Op: ipc.OpT3PolicyAck, Seq: msg.Seq, AllowAgyPolicy: msg.AllowAgyPolicy}
+				if hold := b.holdPolicyAck; hold != nil {
+					go func() {
+						<-hold
+						_ = conn.WriteJSON(ack)
+					}()
+				} else {
+					_ = conn.WriteJSON(ack)
+				}
+			}
 		}
 	case ipc.OpHello:
 		_ = json.Unmarshal(raw, &b.hello)
@@ -911,6 +929,12 @@ func (b *fakeBroker) received() (lines []string) {
 func (b *fakeBroker) queued() (count int) {
 	b.set(func() { count = len(b.queue) })
 	return count
+}
+
+func (b *fakeBroker) sendHookReply() {
+	b.set(func() {
+		_ = b.conn.WriteJSON(ipc.T3HookReplyMsg{Op: ipc.OpT3HookReply})
+	})
 }
 
 func eventually(t *testing.T, what string, holds func() bool) {
@@ -1667,6 +1691,145 @@ func TestRetryKeepsTryingSheetModeAcrossModeChange(t *testing.T) {
 		adapter.members[threadID].locked(func() {
 			if got := adapter.members[threadID].chat().SheetReply; got != sheetReplyDirect {
 				t.Errorf("SheetReply after agy->claude retry = %q, want %q", got, sheetReplyDirect)
+			}
+		})
+	})
+}
+
+// When Antigravity's T3 PreToolUse hook auto-approves a non-media c3_t3.reply on an asked run, the broker sends
+// OpT3HookReply so c3-t3-adapter suppresses duplicate closing text when no further work ran after the reply, while
+// still delivering trailing [📎 ...] project files AND real closing answers produced after subsequent tool work.
+func TestAntigravityHookApprovedReplySuppressesDuplicateClosingText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		closing    string
+		workAfter  bool
+		wantFile   bool
+		wantAnswer string
+	}{
+		"plain closing note suppressed":                 {"Replied on Telegram.", false, false, ""},
+		"trailing project file still delivered":         {"Replied.\n[📎 a.pdf](/work/a.pdf)", false, true, ""},
+		"real answer after later tool work still flows": {"The build fails because go.mod names a missing version.", true, false, "The build fails because go.mod names a missing version."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			folder := folderWith(t, "a.pdf")
+			closing := strings.ReplaceAll(tc.closing, "/work/a.pdf", filepath.Join(folder, "a.pdf"))
+			server, chat, adapter := connectedChat(t)
+			server.set(func() {
+				server.folder = folder
+				server.providers = `{"instanceId":"agy","driver":"antigravity"}`
+			})
+			server.waitsForAnswers()
+			server.tell(inT3("auto", "agy"))
+			waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+				return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+			})
+			chat.push(message(1, "run the check"))
+			waitForTexts(t, server, 1)
+			id := server.last()["messageId"].(string)
+			server.tell(
+				`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+				fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, id),
+				`turn-item.updated {"id":"item:pre","type":"command_execution","runId":"run:1","status":"completed","ordinal":10}`,
+			)
+			settle()
+
+			m := adapter.members[threadID]
+			chat.sendHookReply()
+			eventually(t, "adapter recorded OpT3HookReply", func() (ok bool) {
+				m.locked(func() { ok = m.hookReplyCount["run:1"] == 1 })
+				return ok
+			})
+			if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+				t.Fatal(err)
+			}
+			if tc.workAfter {
+				server.tell(`turn-item.updated {"id":"item:post","type":"command_execution","runId":"run:1","status":"completed","ordinal":20}`)
+			}
+			server.tell(
+				says("run:1", closing),
+				fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, id),
+			)
+			settle()
+			switch {
+			case tc.wantFile:
+				waitForChat(t, chat, "📎 a.pdf", fmt.Sprint(" ", []any{map[string]any{"inside": folder, "kind": "file", "path": filepath.Join(folder, "a.pdf")}}))
+			case tc.wantAnswer != "":
+				waitForChat(t, chat, tc.wantAnswer)
+			default:
+				waitForChat(t, chat)
+			}
+		})
+	}
+
+	t.Run("failed hook reply discards token, parallel replies mark both chats, run isolation, and lose preserves DirectReplied", func(t *testing.T) {
+		server, chat, adapter := connectedChat(t)
+		server.set(func() { server.providers = `{"instanceId":"agy","driver":"antigravity"}` })
+		server.waitsForAnswers()
+		server.tell(inT3("auto", "agy"))
+		waitForThread(t, adapter, "Antigravity on auto", func(thread t3.Thread) bool {
+			return thread.ModelSelection.InstanceID == "agy" && thread.RuntimeMode == "auto"
+		})
+		m := adapter.members[threadID]
+		withMore(t, chat, m, webChat())
+
+		// 1. Failed hook reply calls DiscardHookReply -> later manually approved reply still delivers closing text.
+		chat.push(message(1, "check"))
+		waitForTexts(t, server, 1)
+		id1 := server.last()["messageId"].(string)
+		server.tell(
+			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, id1),
+		)
+		settle()
+		chat.sendHookReply()
+		eventually(t, "hook token recorded", func() (ok bool) {
+			m.locked(func() { ok = m.hookReplyCount["run:1"] == 1 })
+			return ok
+		})
+		toolsOf(t, adapter).DiscardHookReply()
+		// Now a manually-approved reply runs (no hook token left) -> closing text MUST deliver!
+		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
+			t.Fatal(err)
+		}
+		server.tell(
+			says("run:1", "Manual closing answer."),
+			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"completed","userMessageId":%q,"providerThreadId":"p"}`, id1),
+		)
+		waitForChat(t, chat, "Manual closing answer.")
+
+		// 2. Two parallel hook-approved replies to two chats (Telegram + web) BOTH get marked; run:1 token never leaks to run:2.
+		chat.push(message(2, "second"))
+		waitForTexts(t, server, 2)
+		id2 := server.last()["messageId"].(string)
+		server.tell(fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, id2))
+		settle()
+		m.locked(func() { m.hookReplyCount["run:1"] = 1 }) // stale token on run:1 must not affect run:2
+		chat.sendHookReply()
+		chat.sendHookReply()
+		eventually(t, "two hook tokens recorded for run:2", func() (ok bool) {
+			m.locked(func() { ok = m.hookReplyCount["run:2"] == 2 })
+			return ok
+		})
+		doneTG := toolsOf(t, adapter).Replying(routeID(alpha()), true)
+		doneWeb := toolsOf(t, adapter).Replying(routeID(webChat()), true)
+		if err := doneTG(); err != nil {
+			t.Fatal(err)
+		}
+		if err := doneWeb(); err != nil {
+			t.Fatal(err)
+		}
+		m.locked(func() {
+			if m.chatAt(routeID(alpha())).DirectReplied != "run:2" || m.chatAt(routeID(webChat())).DirectReplied != "run:2" {
+				t.Fatalf("parallel hook replies did not mark both chats: tg=%q web=%q",
+					m.chatAt(routeID(alpha())).DirectReplied, m.chatAt(routeID(webChat())).DirectReplied)
+			}
+			// Verify lose() preserves DirectReplied and DirectRepliedAt.
+			tg := m.chatAt(routeID(alpha()))
+			tg.DirectRepliedAt = 42
+			m.lose(tg)
+			kept := m.takeBack(tg.Route)
+			if kept.DirectReplied != "run:2" || kept.DirectRepliedAt != 42 {
+				t.Fatalf("lose() dropped DirectReplied state: %q %d", kept.DirectReplied, kept.DirectRepliedAt)
 			}
 		})
 	})

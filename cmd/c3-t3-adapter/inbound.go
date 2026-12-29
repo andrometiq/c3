@@ -38,7 +38,7 @@ const (
 
 const mayAsk = "When you need permission, just make the call: it can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
 
-const askedForTools = "In this permission mode, T3 asks the user before each of C3's tools, so answer Telegram and web turns WITHOUT C3's `reply` tool: write a short, crisp, mobile-friendly answer (per Crisp mode — no wall of text) here as your last message, and C3 passes it on without a tap. For project-folder files (without guests), end your last message with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file instead of calling `reply` (put any captions in the message text). Use C3's tools for what needs them, such as boards (`board:...`), buttons, or non-project files; if C3 refuses a plain or project-file `reply` without asking the user, write your crisp answer (and any `[📎 ...]` lines) as your last message; if the user denied a file, don't resend it."
+const askedForTools = "In this permission mode, T3 may ask the user before C3's tools (unless C3's hook auto-approves non-media `c3_t3` tools), so answer plain Telegram and web turns WITHOUT C3's `reply` tool: write a short, crisp, mobile-friendly answer (per Crisp mode — no wall of text) here as your last message, and C3 passes it on without a tap. For project-folder files (without guests), end your last message with one `[📎 report.pdf](/absolute/path/report.pdf)` line per file instead of calling `reply` (put any captions in the message text). Use C3's tools for what needs them, such as boards (`board:...`), buttons, or non-project files — once C3's hook auto-approves a `reply` in a turn, your closing message is NOT passed on unless you run further tool work afterwards, so send your final answer with `reply` too (and don't repeat it in your closing note); if C3 refuses a plain or project-file `reply` without asking the user, write your crisp answer (and any `[📎 ...]` lines) as your last message; if the user denied a file, don't resend it."
 
 const withoutTool = "If you have no `reply` tool here, you can't use C3's other tools in this thread either. Mention that only when it matters; your final answer is passed on to the chat."
 
@@ -204,9 +204,17 @@ func (m *member) manual(chat *chatState) string {
 	if chat.isBoard() {
 		return channel.BoardRules(chat.selector(), true)
 	}
-	text := guidance(m.capabilities(chat))
+	var caps c3types.Capabilities
+	var guests bool
+	m.locked(func() {
+		if known := m.caps[chat.channel()]; known != nil {
+			caps = *known
+		}
+		guests = chat.mayHaveGuests()
+	})
+	text := guidance(caps)
 	switch {
-	case chat.mayHaveGuests():
+	case guests:
 		text = strings.TrimSpace(text) + "\n\n" + tapRule
 	case chat.isTelegram():
 		text = strings.TrimSpace(text) + "\n\n" + fileRule
@@ -1506,6 +1514,17 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		payload["deliveryIntent"] = "auto"
 	}
 	// Before T3 has it: the turn at work can end while T3 takes this in.
+	if !isOwners {
+		m.locked(func() { m.nonOwnerSending++ })
+		defer func() {
+			m.locked(func() { m.nonOwnerSending-- })
+			m.syncPolicy()
+		}()
+		if err := m.syncPolicyFalseAndWait(ctx); err != nil {
+			m.locked(func() { m.overtaking = "" })
+			return err
+		}
+	}
 	var isElsewhere, isOther bool
 	if err := m.change(func() {
 		hasGuestsNow := slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) || slices.ContainsFunc(messages, isFromGuest)

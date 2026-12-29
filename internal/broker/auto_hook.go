@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,12 +58,47 @@ func (b *Broker) handleAutoClient(conn *ipc.Conn, helloFrame []byte) {
 func (b *Broker) handleAutoDenied(conn *ipc.Conn, helloCLI string, raw []byte) {
 	received := time.Now()
 	settings := b.Mappings().AutoModeApprovalSettings()
+	var req ipc.AutoDeniedReq
+	inputHash, refusal := decodeAutoDenied(raw, helloCLI, &req)
+	if helloCLI == "agy" && req.T3Thread != "" {
+		if refusal == "" {
+			if stub := b.sessionAdapter(t3Threads, req.T3Thread); stub != nil {
+				routes := stub.Routes()
+				hasConfirmed := slices.ContainsFunc(routes, func(r RouteKey) bool {
+					_, ok := b.confirmedClaimGeneration(stub, r)
+					return ok
+				})
+				hasGuest := slices.ContainsFunc(routes, b.isGuestChat)
+				allowPolicy := hasConfirmed && !hasGuest && stub.t3AgyPolicy.Load()
+				if outcome, rule := evaluateAgyT3Policy(settings, req, hasConfirmed, allowPolicy); outcome != "" {
+					if rule == "t3_c3_mcp:reply" && stub.canT3Policy.Load() {
+						if stubConn, ok := stub.ConnValue().(*ipc.Conn); ok && stubConn != nil {
+							ctx, cancel := context.WithTimeout(b.ctx, 500*time.Millisecond)
+							_ = stubConn.WriteJSONContext(ctx, ipc.T3HookReplyMsg{Op: ipc.OpT3HookReply})
+							cancel()
+						}
+					}
+					log.Printf("auto-approval agy-t3-policy thread=%q tool=%q hash=%s outcome=%s rule=%q",
+						truncateRunes(req.T3Thread, 100), truncateRunes(req.ToolName, 100),
+						inputHash, outcome, truncateRunes(rule, 120))
+					writeAutoDecision(conn, received.Add(autoReplyTimeout), ipc.AutoDecisionMsg{
+						Op:      ipc.OpAutoDecision,
+						State:   ipc.AutoDecisionNone,
+						Outcome: outcome,
+					})
+					return
+				}
+			}
+		}
+		// T3 Antigravity hooks never open standalone Telegram approval cards;
+		// pass through so T3's own approval flow handles anything not policy-allowed.
+		writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
+		return
+	}
 	if !settings.EnabledForCLI(helloCLI) {
 		writeAutoDecision(conn, received.Add(autoReplyTimeout), autoNone)
 		return
 	}
-	var req ipc.AutoDeniedReq
-	inputHash, refusal := decodeAutoDenied(raw, helloCLI, &req)
 	if refusal == "" && helloCLI == "agy" {
 		if owner := b.sessionAdapter(req.CLI, req.SessionID); owner != nil {
 			route, _, hasRoute := b.resolveAutoRoute(owner)

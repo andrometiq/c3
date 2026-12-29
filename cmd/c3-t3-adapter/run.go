@@ -93,22 +93,31 @@ type member struct {
 
 	caps map[string]*c3types.Capabilities // of the channels that the broker told of, by name; under the store's lock
 
-	pushed         []*ipc.InboundMsg          // not handed over yet; under the store's lock
-	wakes          []pendingWake              // OpSessionAwake waiting behind pushes that arrived before it; under the store's lock
-	isKnown        bool                       // T3 has told what the thread holds
-	isClaimed      bool                       // the broker has said which chats it has, if any
-	blocked        *t3.CallError              // why it doesn't
-	hasWork        chan struct{}              // a message to T3, or a change that may let one through
-	hasWords       chan struct{}              // something in the outbox
-	awaySince      time.Time                  // messages wait and T3 isn't there
-	lastUsed       time.Time                  // by its agent's tools, or for /t3
-	reports        map[string]report          // of the thread's calls, by their ids (witness.go); under the store's lock
-	queuedNoted    map[string]ipc.T3QueuedMsg // last waiting-card state sent to broker, by chat route; under the store's lock
-	seededQueued   map[string]bool            // queued run IDs already present in the first live snapshot; under the store's lock
-	hasSeenCurrent bool                       // true once the initial live snapshot has been processed; under the store's lock
-	notedMsgs      map[string]bool            // message IDs dispatched solely from isNoted events; under the store's lock
-	canQueueCard   bool                       // the broker accepts CapabilityT3Queued
-	canPermSession bool                       // the broker accepts CapabilityPermSession
+	pushed          []*ipc.InboundMsg          // not handed over yet; under the store's lock
+	wakes           []pendingWake              // OpSessionAwake waiting behind pushes that arrived before it; under the store's lock
+	isKnown         bool                       // T3 has told what the thread holds
+	isClaimed       bool                       // the broker has said which chats it has, if any
+	blocked         *t3.CallError              // why it doesn't
+	hasWork         chan struct{}              // a message to T3, or a change that may let one through
+	hasWords        chan struct{}              // something in the outbox
+	awaySince       time.Time                  // messages wait and T3 isn't there
+	lastUsed        time.Time                  // by its agent's tools, or for /t3
+	reports         map[string]report          // of the thread's calls, by their ids (witness.go); under the store's lock
+	queuedNoted     map[string]ipc.T3QueuedMsg // last waiting-card state sent to broker, by chat route; under the store's lock
+	seededQueued    map[string]bool            // queued run IDs already present in the first live snapshot; under the store's lock
+	hasSeenCurrent  bool                       // true once the initial live snapshot has been processed; under the store's lock
+	notedMsgs       map[string]bool            // message IDs dispatched solely from isNoted events; under the store's lock
+	canQueueCard    bool                       // the broker accepts CapabilityT3Queued
+	canPermSession  bool                       // the broker accepts CapabilityPermSession
+	canT3Policy     bool                       // the broker accepts CapabilityT3Policy
+	nonOwnerSending int                        // in-flight non-owner message dispatches; under the store's lock
+	policyMu        sync.Mutex                 // serializes OpT3Policy writes, seqs, and ack waiters
+	policyTold      *bool                      // last AllowAgyPolicy sent to broker; guarded by policyMu
+	policySeq       uint64                     // monotonic sequence for OpT3Policy; guarded by policyMu
+	policyAckedSeq  uint64                     // highest seq acknowledged by broker; guarded by policyMu
+	policyAckedVal  bool                       // AllowAgyPolicy acknowledged at policyAckedSeq; guarded by policyMu
+	policyWaiters   map[uint64]chan struct{}   // closed when broker acks seq >= key; guarded by policyMu
+	hookReplyCount  map[string]int             // pending hook-approved non-media c3_t3.reply counts by run ID; under store's lock
 	cards
 	teller
 }
@@ -273,7 +282,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued, ipc.CapabilityPermSession},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued, ipc.CapabilityPermSession, ipc.CapabilityT3Policy},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -290,7 +299,7 @@ func (m *member) connectThread() error {
 	if ack.Capabilities != nil {
 		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
 	}
-	m.protocol, m.isHeard, m.canQueueCard, m.canPermSession = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Queued), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityPermSession)
+	m.protocol, m.isHeard, m.canQueueCard, m.canPermSession, m.canT3Policy = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Queued), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityPermSession), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Policy)
 	m.session.BrokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
 	if err := m.claim(); err != nil {
 		return err
@@ -327,6 +336,7 @@ func (m *member) listen() {
 	for {
 		raw, err := m.conn.ReadFrame()
 		if err != nil {
+			m.failPolicyWaiters()
 			m.session.WakePendingWithErr(cutOffText)
 			m.session.WakeAsks(cutOffText)
 			if m.ctx.Err() != nil {
@@ -360,6 +370,7 @@ func (m *member) listen() {
 				})
 			case push.Inbound.Event != nil && push.Inbound.Event.System != nil && slices.Contains(otherChats, push.Inbound.Event.System.Title):
 				m.lost(push.Inbound.Event.System.Route)
+				m.syncPolicy()
 				_ = m.askWhichChats() // the rest is for terminals
 			}
 		case ipc.OpRecoverSessionResult:
@@ -383,6 +394,7 @@ func (m *member) listen() {
 				wake(m.hasWords)
 			}
 			m.locked(func() { m.isClaimed = true })
+			m.syncPolicy()
 			wake(m.hasWork)
 			wake(m.hasNews)
 			if len(recovered.InTerminals) > 0 {
@@ -442,10 +454,12 @@ func (m *member) listen() {
 				wake(m.hasWork)
 				wake(m.hasNews)
 			})
+			m.syncPolicy()
 		case ipc.OpToolResult:
 			m.session.DispatchToolResult(raw)
 		case ipc.OpReleaseResult:
 			m.session.DispatchReleaseResult(raw, func(released ipc.ReleaseResp) { m.setRouteLocked(released.Routes, released.Output) })
+			m.syncPolicy()
 			wake(m.hasNews) // what was open there goes elsewhere
 		case ipc.OpSetOutputRouteResult:
 			m.session.DispatchSetOutputRouteResult(raw)
@@ -465,6 +479,20 @@ func (m *member) listen() {
 			m.takeCardFrame(raw)
 		case ipc.OpAskReported:
 			m.takeReport(raw)
+		case ipc.OpT3PolicyAck:
+			var ack ipc.T3PolicyAckMsg
+			if json.Unmarshal(raw, &ack) == nil {
+				m.notePolicyAck(ack.Seq, ack.AllowAgyPolicy)
+			}
+		case ipc.OpT3HookReply:
+			m.locked(func() {
+				if run := m.currentRun(); run != "" {
+					if m.hookReplyCount == nil {
+						m.hookReplyCount = map[string]int{}
+					}
+					m.hookReplyCount[run]++
+				}
+			})
 		case ipc.OpError:
 			var refused ipc.ErrorMsg
 			_ = json.Unmarshal(raw, &refused)
@@ -639,6 +667,7 @@ func (m *member) watch() {
 			err = m.server.Follow(m.ctx, m.id, after, m.take)
 		}
 		m.locked(func() { m.isCurrent = false })
+		m.syncPolicy()
 		var refused *t3.CallError
 		if errors.As(err, &refused) {
 			_ = m.change(func() {
@@ -796,6 +825,7 @@ func (m *member) take(update t3.Update) error {
 		}
 		m.locked(func() { m.isKnown = true }) // only now, as the broker must know first whether the thread sleeps
 	}
+	m.syncPolicy()
 	wake(m.hasWork)
 	wake(m.hasNews)
 	wake(m.hasWords) // files wait for what T3 says

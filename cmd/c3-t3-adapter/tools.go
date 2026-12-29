@@ -58,6 +58,9 @@ type agentThread interface {
 	// (always noting SpokeRun so an empty closing message stays silent, and setting Replied when hasText is true). A
 	// message that comes in between isn't answered by it.
 	Replying(route string, hasText bool) func() error
+	// DiscardHookReply consumes one pending hook-approved reply token when a
+	// non-media reply fails so it cannot leak onto a later manually-approved reply.
+	DiscardHookReply()
 	// Attached does what connecting the thread takes (its mode, the first block's sheet) and returns what the
 	// agent should tell the user about it. The session holds the chat already.
 	Attached(ctx context.Context, attached ipc.AttachedMsg) string
@@ -382,6 +385,7 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	case "reply":
 		text, _ := args["text"].(string)
 		hasText := strings.TrimSpace(text) != "" || hasMediaCaption(args["media"]) || to.isBoard()
+		hasMedia := hasReplyMedia(args["media"])
 		// An agent that stops waiting doesn't stop the message, and whether it went out decides if the final answer is passed on.
 		accepted := thread.Replying(to.Route, hasText)
 		result := session.CallTool(context.WithoutCancel(ctx), thread.Conn(), tool, args)
@@ -389,6 +393,8 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 			if err := accepted(); err != nil {
 				log.Printf("tools: a reply went out but wasn't recorded: %v", err)
 			}
+		} else if !hasMedia {
+			thread.DiscardHookReply()
 		}
 		return now.told(result, to)
 	case "ask":
@@ -422,6 +428,12 @@ func (t talk) told(result *mcp.CallToolResult, to talker) *mcp.CallToolResult {
 		result.Content = append(result.Content, &mcp.TextContent{Text: "This was on " + to.selector() + "."})
 	}
 	return result
+}
+
+// hasReplyMedia reports whether a reply tool call carries any non-empty media list.
+func hasReplyMedia(raw any) bool {
+	items, ok := raw.([]any)
+	return ok && len(items) > 0
 }
 
 // detach lets go of the chat with a name, or of all, one by one: the owner may just have given the thread another.

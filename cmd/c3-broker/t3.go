@@ -159,6 +159,15 @@ func t3On(ctx context.Context, out io.Writer) error {
 		fmt.Fprintf(out, "C3 %s, but: %v\n\n", which, err)
 	}
 	err = changeSettings(setup.SettingsPath(), func(data []byte) ([]byte, error) { return addC3ToT3(data, setup.Adapter) })
+	var agyProfiles int
+	var agyWarnings []string
+	if err == nil {
+		var agyErr error
+		agyProfiles, agyWarnings, agyErr = installT3AgyHooks(setup.Home, setup.Adapter)
+		if agyErr != nil {
+			agyWarnings = append(agyWarnings, agyErr.Error())
+		}
+	}
 	if err == nil {
 		err = t3.SetOn(true)
 	}
@@ -166,6 +175,14 @@ func t3On(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("T3 support is only half on; `c3-broker t3 off` undoes that: %w", err)
 	}
 	state := askAboutT3Adapter(true)
+	agyNote := ""
+	if agyProfiles > 0 {
+		agyNote = fmt.Sprintf("- Antigravity T3 PreToolUse hooks are installed in %d profile(s) under %s.\n",
+			agyProfiles, filepath.Join(setup.Home, "userdata", "providers", "antigravity"))
+	}
+	for _, w := range agyWarnings {
+		agyNote += fmt.Sprintf("- Antigravity T3 hooks warning: %s\n", w)
+	}
 	fmt.Fprintf(out, `T3 support is on, for T3 %s at %s.
 
 - C3 now keeps a key to T3. A key lasts 30 days, this one until %s, and C3 renews it before it runs out.
@@ -174,13 +191,13 @@ func t3On(ctx context.Context, out io.Writer) error {
 - T3's settings have a new MCP server, %s: C3's tools for the agents. T3 now skips C3's own entries in Claude
   Code and Codex (%s), or their agents would have C3 twice.
   Nothing else in the settings changed. A copy from before: %s
-- C3's broker keeps c3-t3-adapter running. Now: %s
+%s- C3's broker keeps c3-t3-adapter running. Now: %s
 
 Agents that run already get the tools at their next start. To connect a chat topic, send /t3 in it, or tell the
 agent in T3: attach <topic>
 
 `+"`c3-broker t3 off`"+` stops the adapter, revokes the key and takes C3's entries out of T3's settings again.
-`, version, keys.Server, key.ExpiresAt.Local().Format(time.DateOnly), keys.Path, t3Entry, strings.Join(t3SkippedServers, ", "), copied, state)
+`, version, keys.Server, key.ExpiresAt.Local().Format(time.DateOnly), keys.Path, t3Entry, strings.Join(t3SkippedServers, ", "), copied, agyNote, state)
 	return nil
 }
 
@@ -224,7 +241,7 @@ func t3Off(ctx context.Context, out io.Writer) error {
 	default:
 		keyError = fmt.Errorf("C3's key to T3 may still work: %w", keyError)
 	}
-	var settingsError error
+	var settingsError, agyError error
 	if isSetUp {
 		path := setup.SettingsPath()
 		_, missing := os.Stat(path)
@@ -238,8 +255,21 @@ func t3Off(ctx context.Context, out io.Writer) error {
 			settingsError = fmt.Errorf("C3's entries are still in T3's settings (%s under %s, and %s under %s): %w",
 				t3Entry, t3ServersKey, strings.Join(t3SkippedServers, ", "), t3SkippedKey, settingsError)
 		}
+		var removed int
+		var agyWarnings []string
+		removed, agyWarnings, agyError = removeT3AgyHooks(setup.Home)
+		if removed > 0 {
+			fmt.Fprintf(out, "C3's Antigravity T3 hooks are out of %d profile(s).\n", removed)
+		}
+		for _, w := range agyWarnings {
+			fmt.Fprintf(out, "Antigravity T3 hooks warning: %s\n", w)
+		}
+		if agyError != nil {
+			fmt.Fprintf(out, "Antigravity T3 hooks warning: %v\n", agyError)
+			agyError = nil
+		}
 	}
-	if err := errors.Join(keyError, settingsError); err != nil {
+	if err := errors.Join(keyError, settingsError, agyError); err != nil {
 		return fmt.Errorf("not all of it is undone, so run `c3-broker t3 off` again afterwards: %w", err)
 	}
 	return forgetT3Setup()
@@ -273,6 +303,7 @@ func t3Status(ctx context.Context, out io.Writer) error {
 	fmt.Fprintf(out, "Adapter: %s\n", askAboutT3Adapter(false))
 	if t3.IsOn() {
 		fmt.Fprintf(out, "T3's settings: %s\n", t3SettingsState(setup.SettingsPath()))
+		fmt.Fprintf(out, "Antigravity hooks: %s\n", t3AgyHooksState(setup.Home, setup.Adapter))
 	}
 	keys, err := setup.Keys()
 	if err != nil {

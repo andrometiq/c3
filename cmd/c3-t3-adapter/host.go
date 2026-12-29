@@ -159,6 +159,17 @@ func (s served) HasToolCall(ctx context.Context, id, tool string) bool {
 	})
 }
 
+func (s served) DiscardHookReply() {
+	s.m.locked(func() {
+		run := s.m.currentRun()
+		if n := s.m.hookReplyCount[run]; n > 1 {
+			s.m.hookReplyCount[run] = n - 1
+		} else {
+			delete(s.m.hookReplyCount, run)
+		}
+	})
+}
+
 func (s served) Replying(route string, hasText bool) func() error {
 	s.m.hasTools.Store(true)
 	s.m.tellWork()
@@ -178,12 +189,25 @@ func (s served) Replying(route string, hasText bool) func() error {
 	})
 	return func() error {
 		return s.m.change(func() {
+			hookApproved := false
+			if n := s.m.hookReplyCount[run]; n > 0 {
+				hookApproved = true
+				if n > 1 {
+					s.m.hookReplyCount[run] = n - 1
+				} else {
+					delete(s.m.hookReplyCount, run)
+				}
+			}
+			directAt := max(last, s.m.lastItem(run))
 			for chat, pending := range answered {
 				if !s.m.has(chat) {
 					continue
 				}
 				chat.SpokeRun, s.m.isChanged = run, true
 				if hasText {
+					if hookApproved {
+						chat.DirectReplied, chat.DirectRepliedAt = run, directAt
+					}
 					if chat.Replied, chat.RepliedAt = run, last; chat.Pending == pending {
 						chat.Pending = ""
 					}
