@@ -3,6 +3,84 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D067: Owner-only "Allow for session" on T3 approval cards
+
+**Date:** 2026-12-29
+
+**Decision:** when a T3 Code `approval_request` explicitly includes both
+`"accept"` and `"acceptForSession"` in its `options` list, and the broker
+advertises `perm_session:1`, C3 renders an owner-only **🔁 Allow for session**
+button on a second row beneath **✅ Allow** / **❌ Deny** (`perm:session:<id>`),
+and surfaces T3's `session-allow` label and any distinct `session-warning` on
+the card (including inline above the file link on long cards). Tapping it sends
+`decision: "acceptForSession"` to T3's `runtime-request.respond` (using C3's
+existing `orchestration:operate` key; `"acceptAlways"` stays out of scope as it
+requires `settings:write`).
+
+Session-wide approval is strictly fail-closed:
+- Never offered when `acceptForSession` is absent or `options` is omitted, or
+  when `accept` is absent (once-only remains required).
+- Never offered unless the run is an operator's own turn (`isOwners(run)` —
+  excluding scheduled tasks, agent-started runs, continuations, unknown runs,
+  guests, and board pages), no chat on the thread may have guests, no unseen,
+  in-doubt, queued, or pending non-owner work exists on the thread, and an
+  owner (`master_user_id`) is configured and able to tap on that route (never a
+  non-owner's private DM).
+- When the broker suppresses `allowSession` (for example, no owner configured
+  or a non-owner private DM), it also strips `session-allow` and
+  `session-warning` from the card text so the once-only Allow button cannot be
+  misread as session-wide.
+- Broker-side `resolvePerm` enforces the owner (`master_user_id`) gate,
+  `p.allowSession`, and that neither `p.held` nor any route held by the
+  requesting session is a guest chat before consuming the prompt; any refused
+  tap alerts and leaves the card live for once-only **Allow** or **Deny**.
+- Adapter-side `decide` re-verifies `c.allowSession`, `!hasNonOwnerWork()`,
+  and no guest chats before sending `acceptForSession`, and `cardID` binds
+  `allowSession` and the session scope fields so a card with session approval
+  never collides with a once-only card.
+- Because T3 keeps a session grant across later turns of the provider session
+  (for example, Antigravity labels it "Allow for this thread"), C3 persists
+  grants by provider conversation ID (`SessionGrants`, mapping each granted
+  `providerThreadId` to the non-guest chat routes held when granted, plus
+  `SessionGrantFallback` when T3 has not yet reported a `providerThreadId`,
+  preserved across detach/reattach and snapshots) when C3 sends
+  `acceptForSession` or observes a live (non-snapshot) `acceptForSession`
+  resolution in T3. C3 identifies the active provider conversation from the
+  latest started run whose conversation is not a skipped `freshContext`
+  scheduled conversation (excluding queued runs, rolled-back runs, queued runs
+  cancelled before starting, `freshContext` scheduled conversations including
+  notification wakes, and an ordinal-1 sole-run scheduled conversation when
+  the same task has a started `freshContext` run — falling back to the latest
+  started run overall when every conversation is skipped, then
+  `thread.ActiveProviderThreadID` and a sole known provider thread, matching
+  T3's `conversationProviderThread`). Historical `acceptForSession` entries in T3 snapshots are
+  never imported, so first-attaching, reattaching the same chat, or receiving
+  a snapshot after `/new` never wipes the owner's conversation. Follow-up
+  operator turns in the same non-guest chat(s) keep the grant (like
+  D052/D061); before any later guest message, guest-chat turn, board-page
+  script turn, or turn from a newly attached chat on a granted provider
+  conversation, C3 forces `freshContext: true` (opening a fresh provider
+  conversation and notifying the owner) on every such message until a
+  non-scheduled turn actually begins on a new provider conversation — so
+  queueing and cancelling one reset message cannot leave a second queued
+  non-owner message in the granted session, and a scheduled task running on a
+  separate fresh session cannot clear the earlier conversation's grant before
+  T3 returns to it. Keyed grants are never erased by failed agent switches
+  (`ErrDown`) or concurrent refusal rollbacks when another session approval
+  arrived meanwhile.
+
+This amends D060 ("it is never a yes for more than T3's 'once'").
+
+**Why:** agents such as Antigravity on T3's `Auto` mode run shell commands in a
+strict sandbox and prompt on every `BypassSandbox` command (such as `git push`,
+`gh`, or local deploys). With only once-only Allow, the same command re-prompts
+and stalls the agent on every invocation even when the owner intentionally
+avoids `Full access`. Surfacing T3's own `acceptForSession` choice as an
+owner-only, non-guest, second-row button eliminates repeat prompts across
+follow-up turns in the thread's current non-guest chat(s), while keeping
+non-owner taps once-only and forcing a fresh context before any guest,
+guest-chat, board-page, or switched-chat turn.
+
 ## D066: T3 mid-turn messages queue by default, with /now barge-in and an in-memory waiting card
 
 **Date:** 2026-12-29
@@ -255,6 +333,10 @@ only for the text on the card that was tapped, and it is never a yes for more
 than T3's "once". C3 answers a request once: if T3 still waits then, or asks for
 something new under the same id, the chat is sent to T3, because nothing tells a
 new question from the old one for certain.
+
+**Amended 2026-12-29:** When T3 explicitly lists `"acceptForSession"` alongside
+`"accept"`, non-guest, non-bound chats add an owner-only **🔁 Allow for
+session** button on a second row (D067).
 
 ## D059: A tap waits until Claude Code's turn is over
 

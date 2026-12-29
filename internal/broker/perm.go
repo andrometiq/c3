@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,12 +61,15 @@ const permCallbackPrefix = c3types.CallbackPrefixPerm
 // Short (Telegram caps answer text at 200 chars) and content-free — they never
 // echo the prompt body.
 const (
-	permAnswerNotAuthorizedText = "⛔ Not authorized — only a DM-paired C3 operator can answer a permission prompt. Tap ignored."
-	permAnswerGoneText          = "⌛ This permission prompt is no longer active."
-	permAnswerWrongRouteText    = "⚠️ This prompt belongs to a different chat/topic — tap not processed."
-	permAnswerWrongMessageText  = "⚠️ This button is not the one this prompt was sent with — tap not processed."
-	permAnswerSentText          = "📨 Already sent — waiting to hear what came of it."
-	permAnswerOwnerChangedText  = "⚠️ The session that asked for this no longer holds this topic — verdict not delivered. Ask that session to request again."
+	permAnswerNotAuthorizedText     = "⛔ Not authorized — only a DM-paired C3 operator can answer a permission prompt. Tap ignored."
+	permAnswerOwnerOnlyText         = "⛔ Only the owner of this C3 can allow for the session. Tap ignored."
+	permAnswerSessionNotAllowedText = "⚠️ This prompt can only be allowed once."
+	permAnswerSessionGuestText      = "⚠️ Session-wide allow isn't available in a chat with guests."
+	permAnswerGoneText              = "⌛ This permission prompt is no longer active."
+	permAnswerWrongRouteText        = "⚠️ This prompt belongs to a different chat/topic — tap not processed."
+	permAnswerWrongMessageText      = "⚠️ This button is not the one this prompt was sent with — tap not processed."
+	permAnswerSentText              = "📨 Already sent — waiting to hear what came of it."
+	permAnswerOwnerChangedText      = "⚠️ The session that asked for this no longer holds this topic — verdict not delivered. Ask that session to request again."
 )
 
 // permNoOperatorHint is appended to a relayed prompt when NO user is DM-paired
@@ -81,15 +85,16 @@ const permNoOperatorHint = "⚠️ No operator is DM-paired yet — Allow/Deny t
 // resolve/expiry edit can RETAIN the original request context (what was asked)
 // and append a timestamped verdict line, rather than collapsing the message.
 type pendingPerm struct {
-	cancelled atomic.Bool
-	requestID string
-	route     RouteKey // the chat the prompt is in
-	held      RouteKey // the route the session holds; unset: route itself
-	toolName  string
-	preview   string
-	messageID int64
-	settled   bool
-	outcome   string
+	cancelled    atomic.Bool
+	requestID    string
+	route        RouteKey // the chat the prompt is in
+	held         RouteKey // the route the session holds; unset: route itself
+	toolName     string
+	preview      string
+	messageID    int64
+	allowSession bool
+	settled      bool
+	outcome      string
 
 	// owner is the SESSION this prompt was relayed FOR — the requesting stub
 	// ITSELF, stamped by handlePermissionRequest, which already holds it (it
@@ -273,7 +278,7 @@ func (b *Broker) handlePermissionSettled(_ *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	switch msg.Outcome {
-	case "allow", "deny", "answered", "not_run", "unknown":
+	case "allow", "allow_session", "deny", "answered", "not_run", "unknown":
 	default:
 		log.Printf("perm settled id=%s: invalid outcome %q; coercing to unknown", msg.RequestID, msg.Outcome)
 		msg.Outcome = "unknown"
@@ -307,22 +312,36 @@ func permStubIdentity(stub *Stub) string {
 // "perm:deny:<id>". With a 5-letter id the payload is well under Telegram's
 // 64-byte callback_data ceiling.
 func permKeyboard(requestID string) [][]c3types.Button {
-	return [][]c3types.Button{
+	return permKeyboardFor(requestID, false)
+}
+
+// permKeyboardFor builds the permission keyboard, adding a second row with the
+// owner-only "🔁 Allow for session" button when allowSession is true. Keeping it
+// on its own row reduces accidental mis-taps on mobile.
+func permKeyboardFor(requestID string, allowSession bool) [][]c3types.Button {
+	rows := [][]c3types.Button{
 		{
 			{Text: "✅ Allow", Data: permAllowData(requestID)},
 			{Text: "❌ Deny", Data: permDenyData(requestID)},
 		},
 	}
+	if allowSession {
+		rows = append(rows, []c3types.Button{
+			{Text: "🔁 Allow for session", Data: permSessionData(requestID)},
+		})
+	}
+	return rows
 }
 
-func permAllowData(id string) string { return permCallbackPrefix + "allow:" + id }
-func permDenyData(id string) string  { return permCallbackPrefix + "deny:" + id }
+func permAllowData(id string) string   { return permCallbackPrefix + "allow:" + id }
+func permSessionData(id string) string { return permCallbackPrefix + "session:" + id }
+func permDenyData(id string) string    { return permCallbackPrefix + "deny:" + id }
 
 // parsePermCallback parses a "perm:<verb>:<requestID>" callback payload into its
-// (requestID, behavior). behavior is "allow" | "deny". ok=false for a non-perm,
-// malformed, or unknown-verb payload, so the generic event path proceeds
-// untouched. The verb comes FIRST (the requestID has no colon), so the first
-// colon after the prefix separates it.
+// (requestID, behavior). behavior is "allow" | "allow_session" | "deny". ok=false
+// for a non-perm, malformed, or unknown-verb payload, so the generic event path
+// proceeds untouched. The verb comes FIRST (the requestID has no colon), so the
+// first colon after the prefix separates it.
 func parsePermCallback(data string) (requestID, behavior string, ok bool) {
 	if !strings.HasPrefix(data, permCallbackPrefix) {
 		return "", "", false
@@ -337,6 +356,8 @@ func parsePermCallback(data string) (requestID, behavior string, ok bool) {
 	switch verb {
 	case "allow":
 		return id, "allow", true
+	case "session":
+		return id, "allow_session", true
 	case "deny":
 		return id, "deny", true
 	}
@@ -392,14 +413,26 @@ func (b *Broker) resolvePerm(route RouteKey, cb *c3types.CallbackEvent) bool {
 		b.answerPermCallback(route, cb.CallbackID, permAnswerNotAuthorizedText, true)
 		return false
 	}
+	// Owner-gate for session-wide approval BEFORE take, so a non-owner operator
+	// tap leaves the pending perm live.
+	if behavior == "allow_session" {
+		if owner, isKnown := b.Mappings().Owner(); !isKnown || cb.Actor.UserID != owner {
+			log.Printf("perm OWNER-DROP chan=%s chat=%d topic=%s id=%s actor=%d: non-owner allow_session tap ignored",
+				route.Channel, route.ChatID, TopicKeyStr(route), requestID, cb.Actor.UserID)
+			b.answerPermCallback(route, cb.CallbackID, permAnswerOwnerOnlyText, true)
+			return false
+		}
+	}
 	if !b.prompts.begin(false) {
 		b.answerPermCallback(route, cb.CallbackID, b.Perms.afterRestartCallback(requestID, route), false)
 		return false
 	}
 	defer b.prompts.end()
-	p, reason := b.Perms.takeCallback(requestID, behavior, route, cb.MessageID)
+	p, reason, alert := b.Perms.takeCallback(requestID, behavior, route, cb.MessageID, func(p *pendingPerm) bool {
+		return !b.isGuestChat(p.held) && (p.owner == nil || !slices.ContainsFunc(p.owner.Routes(), b.isGuestChat))
+	})
 	if p == nil {
-		b.answerPermCallback(route, cb.CallbackID, reason, false)
+		b.answerPermCallback(route, cb.CallbackID, reason, alert)
 		return false
 	}
 	// OWNER-BINDING: the verdict goes to the session that ASKED for it, never to
@@ -653,8 +686,11 @@ func permPromptText(tool, preview string) string {
 // tiny callback-answer popup, NOT the durable message body — see permResolvedText.
 func permOutcomeText(tool, behavior string) string {
 	verdict := "✅ Allowed"
-	if behavior == "deny" {
+	switch behavior {
+	case "deny":
 		verdict = "❌ Denied"
+	case "allow_session":
+		verdict = "🔁 Allowed for session"
 	}
 	if strings.TrimSpace(tool) == "" {
 		return "🔐 " + verdict
@@ -669,16 +705,22 @@ func permOutcomeText(tool, behavior string) string {
 // time (HH:MM) — glanceable, not a full timestamp.
 func permResolvedText(tool, preview, behavior string, at time.Time) string {
 	verdict := "✅ Allowed"
-	if behavior == "deny" {
+	switch behavior {
+	case "deny":
 		verdict = "❌ Denied"
+	case "allow_session":
+		verdict = "🔁 Allowed for session"
 	}
 	return permPromptText(tool, preview) + "\n\n" + verdict + " · " + at.Format("15:04")
 }
 
 func permSettledText(tool, preview, outcome string, at time.Time) string {
 	verdict := "🖥 Settled in the CLI"
-	if outcome == "allow" {
+	switch outcome {
+	case "allow":
 		verdict = "✅ Allowed in the CLI"
+	case "allow_session":
+		verdict = "🔁 Allowed for session in the CLI"
 	}
 	return permPromptText(tool, preview) + "\n\n" + verdict + " · " + at.Format("15:04")
 }

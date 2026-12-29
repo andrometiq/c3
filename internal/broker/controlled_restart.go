@@ -385,37 +385,49 @@ func (r *askRegistry) takeRoute(id string, route RouteKey) (*pendingAsk, bool) {
 	delete(r.m, id)
 	return p, true
 }
-func (r *permRegistry) takeCallback(id, behavior string, route RouteKey, messageID int64) (*pendingPerm, string) {
+func (r *permRegistry) takeCallback(id, behavior string, route RouteKey, messageID int64, allowSessionOK func(*pendingPerm) bool) (*pendingPerm, string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.drain != nil && r.drain.sealed.Load() {
-		return nil, r.cancelledCallbackText(id, route)
+		return nil, r.cancelledCallbackText(id, route), false
 	}
 	p := r.m[id]
 	if p == nil || p.settled {
-		return nil, permAnswerGoneText
+		return nil, permAnswerGoneText, false
 	}
 	if p.route != route {
-		return nil, permAnswerWrongRouteText
+		return nil, permAnswerWrongRouteText, false
 	}
 	if p.messageID != 0 && messageID != 0 && p.messageID != messageID {
-		return nil, permAnswerWrongMessageText
+		return nil, permAnswerWrongMessageText, false
+	}
+	if behavior == "allow_session" {
+		if !p.allowSession {
+			return nil, permAnswerSessionNotAllowedText, true
+		}
+		if allowSessionOK != nil && !allowSessionOK(p) {
+			return nil, permAnswerSessionGuestText, true
+		}
 	}
 	if p.waits {
 		if p.sent != "" {
-			return nil, permAnswerSentText
+			return nil, permAnswerSentText, false
 		}
 		if p.messageID == 0 {
-			return nil, waitingNotReadyText
+			return nil, waitingNotReadyText, false
 		}
-		p.sent = "Allow"
-		if behavior == "deny" {
+		switch behavior {
+		case "deny":
 			p.sent = "Deny"
+		case "allow_session":
+			p.sent = "Allow for session"
+		default:
+			p.sent = "Allow"
 		}
-		return p, ""
+		return p, "", false
 	}
 	delete(r.m, id)
-	return p, ""
+	return p, "", false
 }
 
 func (b *Broker) handleBrokerRestart(conn *ipc.Conn, stub *Stub) {

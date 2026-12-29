@@ -108,6 +108,7 @@ type member struct {
 	hasSeenCurrent bool                       // true once the initial live snapshot has been processed; under the store's lock
 	notedMsgs      map[string]bool            // message IDs dispatched solely from isNoted events; under the store's lock
 	canQueueCard   bool                       // the broker accepts CapabilityT3Queued
+	canPermSession bool                       // the broker accepts CapabilityPermSession
 	cards
 	teller
 }
@@ -272,7 +273,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued, ipc.CapabilityPermSession},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -289,7 +290,7 @@ func (m *member) connectThread() error {
 	if ack.Capabilities != nil {
 		m.locked(func() { m.caps[ack.Capabilities.Channel] = ack.Capabilities })
 	}
-	m.protocol, m.isHeard, m.canQueueCard = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Queued)
+	m.protocol, m.isHeard, m.canQueueCard, m.canPermSession = ack.ProtocolVersion, slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityWork), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Queued), slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityPermSession)
 	m.session.BrokerVersion.Store(int64(ipc.PeerProtocolVersion(ack.ProtocolVersion)))
 	if err := m.claim(); err != nil {
 		return err

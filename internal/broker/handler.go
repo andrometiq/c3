@@ -1134,6 +1134,11 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	if len(b.Mappings().AllowlistOrEmpty().Users) == 0 {
 		tail += "\n\n" + permNoOperatorHint
 	}
+	owner, hasOwner := b.Mappings().Owner()
+	ownerCanTap := hasOwner && (route.ChatID < 0 || route.ChatID == owner)
+	allowSession := req.AllowSession && req.Waits && !b.isGuestChat(held) && !slices.ContainsFunc(stub.Routes(), b.isGuestChat) && ownerCanTap && len(permSessionData(req.RequestID)) <= 64
+	req.AllowSession = allowSession
+
 	var file []byte
 	if len(req.Input) > 0 {
 		var err error
@@ -1152,7 +1157,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 	// the held set, so the requesting session is already in hand; deriving
 	// the owner later stamps whoever holds the route by then, which a force_steal
 	// in that window makes a DIFFERENT session (see pendingPerm.owner).
-	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, owner: stub, waiting: waiting{waits: req.Waits}}
+	p := &pendingPerm{requestID: req.RequestID, route: *route, held: held, toolName: req.ToolName, preview: req.Preview, allowSession: allowSession, owner: stub, waiting: waiting{waits: req.Waits}}
 	isAgain := p.waits && b.closeOrphanedPerms(p)
 	if !b.registerPerm(p) {
 		if b.prompts.draining.Load() {
@@ -1188,7 +1193,7 @@ func (b *Broker) handlePermissionRequest(conn *ipc.Conn, stub *Stub, raw []byte)
 		// an untrusted tap into code execution on their machine, so it must render
 		// verbatim. (v0.1.0 release audit, 2026-07-25.)
 		Markup:  c3types.MarkupNone,
-		Buttons: permKeyboard(req.RequestID),
+		Buttons: permKeyboardFor(req.RequestID, p.allowSession),
 	}
 	var msgID int64
 	var err error

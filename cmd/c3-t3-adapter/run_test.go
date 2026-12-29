@@ -534,7 +534,7 @@ func newFakeBroker(t *testing.T) *fakeBroker {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityT3Queued}}
+	b := &fakeBroker{answers: make(chan ipc.T3Answer, 1), covered: map[string][]int64{}, files: map[string]string{}, accepts: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityT3Queued, ipc.CapabilityPermSession}}
 	go func() {
 		for {
 			connection, err := listener.Accept()

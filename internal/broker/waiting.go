@@ -190,14 +190,18 @@ func (p *pendingPerm) settledText(msg ipc.PermissionSettledMsg, at time.Time) st
 		return permSettledText(p.toolName, p.preview, msg.Outcome, at)
 	}
 	host := surfaceLabel(p.owner.CLI)
+	isOwnTap := strings.EqualFold(p.sent, msg.Outcome) ||
+		(p.sent == "Allow for session" && msg.Outcome == "allow_session")
 	inHost := " in " + host
-	if strings.EqualFold(p.sent, msg.Outcome) {
+	if isOwnTap {
 		inHost = "" // the tap decided it
 	}
 	line := "🖥 Closed in " + host
 	switch msg.Outcome {
 	case "allow":
 		line = "✅ Allowed" + inHost
+	case "allow_session":
+		line = "🔁 Allowed for session" + inHost
 	case "deny":
 		line = "❌ Denied" + inHost
 	case "answered":

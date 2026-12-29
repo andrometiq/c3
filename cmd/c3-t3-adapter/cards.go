@@ -65,11 +65,12 @@ type card struct {
 	isShared bool   // a question that may be meant for somebody else than the chat; guests don't get it
 	own      string // non-empty: why C3 declines an approval for one of its own tools that the agent can do without
 
-	input  json.RawMessage // of an approval whose card the broker writes, with a file if it has to; text is unused then
-	tool   string          // what its title calls it
-	note   string          // what C3 has to say of it
-	folder string          // with server: where it runs and whose it is, by Claude's own hooks (witness.go)
-	server *ipc.MCPServer
+	input        json.RawMessage // of an approval whose card the broker writes, with a file if it has to; text is unused then
+	tool         string          // what its title calls it
+	note         string          // what C3 has to say of it
+	folder       string          // with server: where it runs and whose it is, by Claude's own hooks (witness.go)
+	server       *ipc.MCPServer
+	allowSession bool // T3 explicitly offered acceptForSession, and this chat/run may show the owner-only button
 
 	button string // of an offer of C3's own (offers.go)
 	line   string // and its text for a chat that can't have the button
@@ -190,7 +191,7 @@ func (m *member) showCards() {
 			if c.isQuestion() {
 				isDecided = m.answers(chat, c.item) != nil // each question of the request
 			}
-			if isDecided && m.calls[c.about()] == 0 && !(c.isAsked && chat.tapped[c.id] == "allow") {
+			if isDecided && m.calls[c.about()] == 0 && !(c.isAsked && (chat.tapped[c.id] == "allow" || chat.tapped[c.id] == "allow_session")) {
 				m.calls[c.about()] = underWay
 				m.working.Go(func() { m.decide(chat, c) })
 			}
@@ -273,7 +274,7 @@ func (c *card) frame(route string) any {
 		return ipc.AskRegisterReq{Op: ipc.OpAskRegister, AskID: c.id, Question: c.text, Options: []string{c.button}, Waits: true, NotForGuests: true, OwnerOnly: c.button == keepButton, OnlyRoute: route}
 	}
 	if !c.isQuestion() {
-		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: c.tool, Folder: c.folder, MCPServer: c.server, Input: c.input, Preview: c.note, Waits: true}
+		return ipc.PermissionReq{Op: ipc.OpPermissionRequest, RequestID: c.id, ToolName: c.tool, Folder: c.folder, MCPServer: c.server, Input: c.input, Preview: c.note, Waits: true, AllowSession: c.allowSession}
 	}
 	var labels []string
 	for _, option := range c.question.Options {
@@ -1016,6 +1017,11 @@ func (m *member) ending(chat *chatState, c card, isReplaced bool) any {
 		if m.calls[request.ID] == taken {
 			outcome = cmp.Or(chat.tapped[c.id], "accepted")
 		}
+	case request.Status == "resolved" && request.Decision == "acceptForSession":
+		outcome = "allow"
+		if m.canPermSession {
+			outcome = "allow_session"
+		}
 	case request.Status == "resolved" && strings.HasPrefix(request.Decision, "accept"):
 		outcome = "allow"
 	case request.Status == "resolved" && request.Decision == "decline" && chat.tapped[c.id] == "" && m.calls[request.ID] != 0:
@@ -1027,6 +1033,8 @@ func (m *member) ending(chat *chatState, c card, isReplaced bool) any {
 	case m.calls[request.ID] == taken && !c.isQuestion(): // T3 asks for the next thing already
 		if outcome = chat.tapped[c.id]; outcome == "" {
 			outcome, reason = "not_run", "A message came instead"
+		} else if outcome == "allow_session" && !m.canPermSession {
+			outcome = "allow"
 		}
 	case m.isUnsure[c.id] && !chat.isClosed(request.ID):
 		outcome = "unknown"
@@ -1090,8 +1098,13 @@ func (m *member) takeCardFrame(raw []byte) {
 	switch frame.Op {
 	case ipc.OpPermissionVerdict:
 		switch frame.Behavior {
-		case "allow", "deny":
-			m.tap(frame.RequestID, func(chat *chatState, c card) { chat.tapped[c.id] = frame.Behavior })
+		case "allow", "allow_session", "deny":
+			m.tap(frame.RequestID, func(chat *chatState, c card) {
+				if frame.Behavior == "allow_session" && !c.allowSession {
+					return
+				}
+				chat.tapped[c.id] = frame.Behavior
+			})
 		case ipc.PermissionRefused:
 			_ = m.change(func() {
 				if chat := m.chatWith(frame.RequestID); chat != nil {
@@ -1411,13 +1424,56 @@ func (m *member) decide(chat *chatState, c card) {
 			err = t3.ErrDown
 			break
 		}
-		decision := map[string]any{"decision": "accept"}
-		if verdict != "allow" {
+		var decision map[string]any
+		var prevGrants map[string][]string
+		var prevFallback *sessionGrant
+		var notedSeq uint64
+		var notedGrant bool
+		switch verdict {
+		case "allow":
+			decision = map[string]any{"decision": "accept"}
+		case "allow_session":
+			var canSession bool
+			_ = m.change(func() {
+				canSession = c.allowSession && !m.hasNonOwnerWork() && !slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests)
+				if canSession {
+					prevGrants = cloneSessionGrants(m.SessionGrants)
+					prevFallback = m.SessionGrantFallback.clone()
+					m.noteSessionGrant(cmp.Or(c.item.RunID, m.currentRun()))
+					notedSeq = m.grantSeq
+					notedGrant = true
+				} else {
+					delete(chat.tapped, c.id)
+				}
+			})
+			if !canSession {
+				err = t3.ErrDown
+				break
+			}
+			decision = map[string]any{"decision": "acceptForSession"}
+		case "deny":
 			_ = m.change(func() { m.noteDenied(c.item) })
 			decision = declining(request, whyDenied)
+		default:
+			err = t3.ErrDown
 		}
-		err = m.respond(m.ctx, request.ID, decision)
-		m.locked(func() { m.isUnsure[c.id] = m.isUnsure[c.id] || errors.Is(err, t3.ErrLost) })
+		if decision != nil {
+			err = m.respond(m.ctx, request.ID, decision)
+			m.locked(func() { m.isUnsure[c.id] = m.isUnsure[c.id] || errors.Is(err, t3.ErrLost) })
+		}
+		m.noteCall(chat, c.about(), err)
+		if notedGrant && errors.As(err, new(*t3.CallError)) {
+			_ = m.change(func() {
+				if m.grantSeq != notedSeq {
+					return // another live session approval arrived meanwhile; do not erase it
+				}
+				if cur := m.requests[c.about()]; cur.Status == "resolved" && cur.Decision == "acceptForSession" {
+					return
+				}
+				m.SessionGrants, m.SessionGrantFallback, m.isChanged = prevGrants, prevFallback, true
+			})
+		}
+		return
 	}
 	m.noteCall(chat, c.about(), err)
 }

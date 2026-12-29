@@ -364,6 +364,13 @@ type PermissionReq struct {
 	Input     json.RawMessage `json:"input,omitempty"`
 	Folder    string          `json:"folder,omitempty"`
 	MCPServer *MCPServer      `json:"mcp_server,omitempty"`
+
+	// AllowSession asks the broker to show an owner-only "Allow for session"
+	// button alongside Allow/Deny when the host explicitly offered a
+	// session-scoped approval (e.g. T3's acceptForSession). Only honored for
+	// waiting prompts in non-guest chats when the owner (master_user_id) is
+	// configured.
+	AllowSession bool `json:"allow_session,omitempty"`
 }
 
 // PermissionSettledMsg is the adapter → broker report that a relayed prompt
@@ -464,6 +471,11 @@ const CapabilityWork = "work:1"
 
 // CapabilityT3Queued is the hello capability of a broker that takes OpT3Queued.
 const CapabilityT3Queued = "t3_queued:1"
+
+// CapabilityPermSession is the hello capability of a broker that supports
+// AllowSession on PermissionReq, "allow_session" verdicts, and "allow_session"
+// outcomes on PermissionSettledMsg.
+const CapabilityPermSession = "perm_session:1"
 
 // CapabilityTurns is the hello capability of an adapter that says when its
 // session is in a turn, and of a broker that then keeps taps back.

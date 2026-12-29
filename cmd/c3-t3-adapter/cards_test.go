@@ -76,7 +76,7 @@ func (b *fakeBroker) tapOn(card int, taps ...string) {
 			_ = b.conn.WriteJSON(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: b.cards[card-1], Answer: ipc.AskAnswer{Skipped: true}})
 			return
 		}
-		if tap := strings.Join(taps, ""); tap == "allow" || tap == "deny" {
+		if tap := strings.Join(taps, ""); tap == "allow" || tap == "allow_session" || tap == "deny" {
 			_ = b.conn.WriteJSON(ipc.PermissionVerdictMsg{Op: ipc.OpPermissionVerdict, RequestID: b.cards[card-1], Behavior: tap})
 			return
 		}
@@ -268,7 +268,7 @@ func TestCards(t *testing.T) {
 		},
 		"answered in T3": {
 			{tell(append(asksFor("a", 10, "one"), asksFor("b", 20, "two")...)...), []string{"run this command: one", "run this command: two"}, nil},
-			{tell(resolved("a", "command", "acceptForSession")), []string{"#1 allow"}, nil},
+			{tell(resolved("a", "command", "acceptForSession")), []string{"#1 allow_session"}, nil},
 			{tell(resolved("b", "command", "decline")), []string{"#2 deny"}, nil},
 			{tap(1, "deny"), nil, nil},
 		},

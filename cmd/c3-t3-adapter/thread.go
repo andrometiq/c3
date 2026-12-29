@@ -98,6 +98,7 @@ type conversation struct {
 	stops      int                  // how often it stopped one
 	queued     string               // the last message that was to have a turn of its own, until T3 shows it
 	unseen     []string             // the messages that T3 took and hasn't shown yet
+	grantSeq   uint64               // monotonic counter incremented on every live session grant (prevents rollback clobbering another grant)
 	wasLost    bool                 // T3 went away since the last run began
 	anewWait   time.Duration        // how long a rollback can explain Anew; 0 means reasonPatience
 	limits     []window             // of the agent's account, as they were when a turn last ran into one
@@ -481,6 +482,233 @@ func (c *conversation) isOwners(id string) bool {
 	return continued(run) == "" && isTheirs(c.messages[run.UserMessageID])
 }
 
+// hasNonOwnerWork reports whether any unseen, in-doubt, queued, or pending
+// background work on the thread belongs to a guest or board page script.
+func (c *conversation) hasNonOwnerWork() bool {
+	if slices.ContainsFunc(c.unseen, func(id string) bool { return !isOwnID(id) }) {
+		return true
+	}
+	hasNonOwnerTrying := func(chat *chatState) bool {
+		return chat.Trying != nil && !isOwnID(messagePrefix+chat.Trying.ID)
+	}
+	if slices.ContainsFunc(c.Chats, hasNonOwnerTrying) || slices.ContainsFunc(c.Past, hasNonOwnerTrying) {
+		return true
+	}
+	for id, run := range c.runs {
+		if run.Status == "queued" {
+			if _, isBound := c.boundTo(id); isBound {
+				return true
+			}
+		}
+	}
+	for _, pending := range c.pending(0) {
+		if _, isBound := c.boundTo(pending.Run); isBound {
+			return true
+		}
+	}
+	return false
+}
+
+// startedRun reports whether a run actually began executing on a provider
+// conversation (excluding queued runs, rolled-back runs, and queued runs
+// cancelled before starting).
+func (c *conversation) startedRun(run t3.Run) bool {
+	switch run.Status {
+	case "running", "waiting", "completed", "failed", "interrupted":
+		return true
+	case "cancelled":
+		return !c.removed[run.ID] && (run.StartedAt != "" || c.isAgentIn(run.ID))
+	default:
+		return false
+	}
+}
+
+// isScheduledRun reports whether a run was started by a scheduled task.
+func (c *conversation) isScheduledRun(run t3.Run) bool {
+	if msg := c.messages[run.UserMessageID]; msg.ID != "" {
+		return msg.ScheduledTaskID != "" || msg.CreatedBy == "schedule"
+	}
+	return false
+}
+
+// isScheduledFreshConversation reports whether provider conversation pt is a
+// freshContext scheduled conversation that T3's conversationProviderThread
+// skips when routing the next user turn: either its lowest-ordinal started run
+// is both scheduled and FreshContext, or its sole started run is the thread's
+// ordinal-1 scheduled run and the same scheduled task has another started
+// FreshContext run on this thread.
+func (c *conversation) isScheduledFreshConversation(pt string) bool {
+	var first t3.Run
+	hasFirst := false
+	runsOnPT := 0
+	for _, run := range c.runs {
+		if run.ProviderThreadID != pt || !c.startedRun(run) {
+			continue
+		}
+		runsOnPT++
+		if !hasFirst || run.Ordinal < first.Ordinal {
+			first, hasFirst = run, true
+		}
+	}
+	if !hasFirst || !c.isScheduledRun(first) {
+		return false
+	}
+	if first.FreshContext {
+		return true
+	}
+	if first.Ordinal == 1 && runsOnPT == 1 {
+		if taskID := c.messages[first.UserMessageID].ScheduledTaskID; taskID != "" {
+			for _, run := range c.runs {
+				if run.FreshContext && c.startedRun(run) && c.messages[run.UserMessageID].ScheduledTaskID == taskID {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// activeProviderThread returns the provider conversation ID that T3 will route
+// the next ordinary chat turn to, matching T3's conversationProviderThread:
+// the ProviderThreadID of the latest started run whose conversation is not a
+// skipped freshContext scheduled conversation; if every started conversation is
+// skipped (e.g. a freshSession task's own thread), it falls back to the latest
+// started run overall, then thread.ActiveProviderThreadID, then a sole
+// ProviderThread in c.agents.
+func (c *conversation) activeProviderThread() string {
+	bestID, latestAnyID := "", ""
+	var bestOrd, latestAnyOrd int64 = -1, -1
+	for _, run := range c.runs {
+		if run.ProviderThreadID == "" || !c.startedRun(run) {
+			continue
+		}
+		if run.Ordinal >= latestAnyOrd {
+			latestAnyOrd = run.Ordinal
+			latestAnyID = run.ProviderThreadID
+		}
+		if c.isScheduledFreshConversation(run.ProviderThreadID) {
+			continue
+		}
+		if run.Ordinal >= bestOrd {
+			bestOrd = run.Ordinal
+			bestID = run.ProviderThreadID
+		}
+	}
+	if id := cmp.Or(bestID, latestAnyID, c.thread.ActiveProviderThreadID); id != "" {
+		return id
+	}
+	if len(c.agents) == 1 {
+		for id := range c.agents {
+			return id
+		}
+	}
+	return ""
+}
+
+func (c *conversation) currentNonGuestRoutes() []string {
+	var routes []string
+	for _, chat := range c.Chats {
+		if !chat.isLeaving && !chat.mayHaveGuests() {
+			routes = append(routes, chat.Route)
+		}
+	}
+	return routes
+}
+
+func (c *conversation) putSessionGrant(pt string, routes []string) {
+	if c.SessionGrants == nil {
+		c.SessionGrants = map[string][]string{}
+	}
+	if _, exists := c.SessionGrants[pt]; !exists {
+		c.SessionGrants[pt] = routes
+		if len(c.SessionGrants) > maxSessionGrants {
+			active := c.activeProviderThread()
+			for id := range c.SessionGrants {
+				if id != pt && id != active && c.agents[id].ID == "" {
+					delete(c.SessionGrants, id)
+				}
+			}
+			for id := range c.SessionGrants {
+				if len(c.SessionGrants) <= maxSessionGrants {
+					break
+				}
+				if id != pt && id != active {
+					delete(c.SessionGrants, id)
+				}
+			}
+		}
+	}
+	c.isChanged = true
+}
+
+// noteSessionGrant records the live provider conversation and current non-guest
+// chat routes when a session-wide approval (acceptForSession) is granted.
+// Always increments grantSeq so a concurrent refusal rollback on another card
+// cannot erase this grant.
+func (c *conversation) noteSessionGrant(runID string) {
+	c.grantSeq++
+	pt := cmp.Or(c.runs[runID].ProviderThreadID, c.activeProviderThread())
+	if pt != "" {
+		c.putSessionGrant(pt, c.currentNonGuestRoutes())
+		return
+	}
+	if g := c.SessionGrantFallback; g != nil {
+		if g.RunID == "" && runID != "" {
+			g.RunID, c.isChanged = runID, true
+		}
+		return
+	}
+	c.SessionGrantFallback = &sessionGrant{
+		RunID: runID,
+		Chats: c.currentNonGuestRoutes(),
+	}
+	c.isChanged = true
+}
+
+// needsSessionReset reports whether dispatching a message from chat must force
+// freshContext: true to clear an active acceptForSession grant before crossing
+// a trust boundary (non-owner message, guest chat, or newly attached chat).
+func (c *conversation) needsSessionReset(chat *chatState, isOwners, hasGuests bool) bool {
+	if g := c.SessionGrantFallback; g != nil {
+		if !isOwners || hasGuests || !slices.Contains(g.Chats, chat.Route) {
+			return true
+		}
+	}
+	if pt := c.activeProviderThread(); pt != "" {
+		if chats, ok := c.SessionGrants[pt]; ok {
+			return !isOwners || hasGuests || !slices.Contains(chats, chat.Route)
+		}
+	}
+	return false
+}
+
+// reconcileSessionGrant promotes a fallback grant into SessionGrants once its
+// granted run reports a ProviderThreadID, or clears the fallback grant once a
+// freshContext reset message has actually begun running. Keyed SessionGrants
+// entries are kept by providerThreadID rather than deleted eagerly so returning
+// to a granted conversation after a scheduled fresh run still forces a reset.
+func (c *conversation) reconcileSessionGrant() {
+	g := c.SessionGrantFallback
+	if g == nil {
+		return
+	}
+	if g.RunID != "" {
+		if pt := c.runs[g.RunID].ProviderThreadID; pt != "" {
+			c.putSessionGrant(pt, g.Chats)
+			c.SessionGrantFallback, c.isChanged = nil, true
+			return
+		}
+	}
+	for _, msgID := range g.ResetMsgs {
+		for _, run := range c.runs {
+			if run.UserMessageID == msgID && c.startedRun(run) {
+				c.SessionGrantFallback, c.isChanged = nil, true
+				return
+			}
+		}
+	}
+}
+
 // currentRun is the run at work, or the last one.
 func (c *conversation) currentRun() string {
 	return cmp.Or(c.latest(isAtWork), c.latest(func(run t3.Run) bool { return run.Status != "queued" && run.Status != "rolled_back" }))
@@ -721,12 +949,19 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		c.put(event.Record)
 		if now := c.thread.ModelSelection.InstanceID; was != "" && was != now || !c.isCurrent && event.Type == "thread.provider-switched" {
 			c.leaveAgent() // after a restart the view begins with the agent of now
+			if !update.Snapshot && c.SessionGrantFallback != nil {
+				c.SessionGrantFallback, c.isChanged = nil, true
+			}
 		}
 		switch record := event.Record.(type) {
 		case *t3.Thread:
 			c.threadWords++
 			if a := c.Access; a != nil && a.IsUntold && !a.IsShown && record.RuntimeMode == a.Low {
 				a.IsShown, c.isChanged = true, true
+			}
+		case *t3.Request:
+			if !update.Snapshot && c.isCurrent && record.Status == "resolved" && record.Decision == "acceptForSession" {
+				c.noteSessionGrant(cmp.Or(c.askedIn(record.ID), c.currentRun()))
 			}
 		case *t3.ProviderThread:
 			c.notePending(*record)
@@ -765,6 +1000,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		}
 	}
 	c.noteTakenBack()
+	c.reconcileSessionGrant()
 	c.unseen = slices.DeleteFunc(c.unseen, c.isShown)
 	c.checkPending()
 	for _, chat := range c.Chats {

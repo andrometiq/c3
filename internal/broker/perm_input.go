@@ -57,6 +57,10 @@ func writePermInput(req *ipc.PermissionReq, lead, tail string) (file []byte, err
 	}
 	if !isObject {
 		fields = []inputField{{"input", bytes.TrimSpace(req.Input)}}
+	} else if !req.AllowSession {
+		fields = slices.DeleteFunc(fields, func(f inputField) bool {
+			return f.key == "session-allow" || f.key == "session-warning"
+		})
 	}
 	tool := permLine(req.ToolName)
 	reason := strings.TrimSpace(req.Preview)
@@ -86,7 +90,7 @@ func writePermInput(req *ipc.PermissionReq, lead, tail string) (file []byte, err
 	card = permWhere(req, real, permCut)
 	for _, field := range fields {
 		var text string
-		if slices.Contains([]string{"file_path", "notebook_path", "path", "url", "tool", "files", "warning"}, field.key) && json.Unmarshal(field.value, &text) == nil {
+		if slices.Contains([]string{"file_path", "notebook_path", "path", "url", "tool", "files", "warning", "session-allow", "session-warning"}, field.key) && json.Unmarshal(field.value, &text) == nil {
 			card += field.key + ":\n" + autoValueLinePrefix + permCut(permLine(text)) + "\n"
 		}
 	}

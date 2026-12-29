@@ -528,7 +528,7 @@ Carries **no route** — derived from your current claim. `preview` must be a sh
 
 **`permission_request` is fire-and-forget: the broker sends no reply on any path.** A nil route, a channel lookup failure, a channel without inline keyboards, and a send failure are all logged broker-side and dropped. If you await an ack here you will deadlock.
 
-`permission_verdict` is an **unsolicited push**; `behavior` is the string `"allow"` or `"deny"`. If you do not handle it, the operator taps Allow on their phone and their CLI waits forever with no indication why. This is the most user-visible consequence of an incomplete op switch.
+`permission_verdict` is an **unsolicited push**; `behavior` is `"allow"`, `"deny"`, or (when the broker accepts `perm_session:1` and `permission_request` set `"allow_session":true` on a waiting prompt) `"allow_session"` (owner-only, non-guest chats). If you do not handle it, the operator taps Allow on their phone and their CLI waits forever with no indication why. This is the most user-visible consequence of an incomplete op switch.
 
 ##### `permission_settled` (adapter → broker, no reply)
 
@@ -568,7 +568,7 @@ A tap settles nothing. The verdict or answer is pushed to you as usual and the c
 {"op":"ask_settled","ask_id":"<same>","outcome":"accepted"}
 ```
 
-- `permission_settled.outcome`: `allow` and `deny` (the card adds “in &lt;your host&gt;” unless that was the tap), `answered` (in the host, the verdict not known), `not_run`, or `unknown`.
+- `permission_settled.outcome`: `allow`, `allow_session` (when the broker accepted `perm_session:1`), and `deny` (the card adds “in &lt;your host&gt;” unless that was the tap), `answered` (in the host, the verdict not known), `not_run`, or `unknown`.
 - `ask_settled.outcome`: `accepted` (the tapped answer counts), `answered` (in the host), `chat` (by a message typed in the chat), or `closed`. Any other value reads as `closed`.
 - `reason?` is a few words for `not_run` and `closed`.
 

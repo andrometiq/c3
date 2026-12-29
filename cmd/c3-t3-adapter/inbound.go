@@ -390,6 +390,11 @@ func (c *conversation) landed(send handover) {
 			c.Fresh = messagePrefix + send.ID
 		}
 		c.IsFresh = false
+		if g := c.SessionGrantFallback; g != nil {
+			if msgID := messagePrefix + send.ID; !slices.Contains(g.ResetMsgs, msgID) {
+				g.ResetMsgs = append(g.ResetMsgs, msgID)
+			}
+		}
 	}
 	c.settled(send)
 }
@@ -1352,7 +1357,7 @@ var (
 func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, messages []c3types.Inbound, raw string) error {
 	switchWait := m.tryPendingModel(ctx) != nil
 	thread := m.known()
-	var isFresh, needsSheet, hasQuestion, hasGuests, hasBegunAnew bool
+	var isFresh, needsSheet, hasQuestion, hasGuests, hasBegunAnew, sessionReset bool
 	var notice string
 	var to *chatState              // who gets the answer: the agent is to know the rules of that one
 	var place, more, spoken string // the chat as the agent knows it, how to name it where there are others, and whether it is heard
@@ -1360,6 +1365,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if !m.hasStill(chat) {
 		return errElsewhere
 	}
+	isOwners := isOwnID(messagePrefix + send.ID)
 	m.locked(func() {
 		agent := m.view.thread.ModelSelection.InstanceID
 		if to = chat; allOf(messages, isOwn) {
@@ -1374,6 +1380,10 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		send.Agent = cmp.Or(send.Agent, agent)
 		isFresh, needsSheet, hasQuestion, notice, lost = m.IsFresh || send.IsFresh, to.NeedsSheet || m.IsFresh || send.IsFresh, m.hasQuestion(), to.Notice, slices.Clone(m.Lost)
 		hasGuests = slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) || slices.ContainsFunc(messages, isFromGuest)
+		if m.needsSessionReset(chat, isOwners, hasGuests) {
+			sessionReset = !isFresh
+			isFresh, needsSheet = true, true
+		}
 		hasBegunAnew = isFresh || m.Fresh != ""
 		spoken = to.Spoken
 		if place = chat.selector(); len(m.Chats) > 1 {
@@ -1477,7 +1487,6 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if records != nil {
 		payload["context"] = records
 	}
-	isOwners := isOwnID(messagePrefix + send.ID)
 	if raw == "" && isOwners { // T3 names a thread that has no message and no name yet
 		payload["titleSeed"] = titleOf(&messages[0])
 	}
@@ -1499,7 +1508,9 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	// Before T3 has it: the turn at work can end while T3 takes this in.
 	var isElsewhere, isOther bool
 	if err := m.change(func() {
-		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent || !switchWait && m.canSwitchPending()
+		hasGuestsNow := slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) || slices.ContainsFunc(messages, isFromGuest)
+		needsLateSessionReset := !isFresh && m.needsSessionReset(chat, isOwners, hasGuestsNow)
+		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent || !switchWait && m.canSwitchPending() || needsLateSessionReset
 		if isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
@@ -1545,6 +1556,9 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			m.Refused, m.refusal, m.isChanged = m.Refused+1, send.Keys, true
 		case err == nil:
 			m.landed(send)
+			if sessionReset {
+				m.say(chat, "C3 started a fresh context before this message to clear an earlier session approval.")
+			}
 			m.Lost = slices.DeleteFunc(m.Lost, func(name string) bool { return raw == "" && slices.Contains(lost, name) })
 			if a := m.Access; a != nil && a.IsInDoubt {
 				a.Later, m.isChanged = messagePrefix+send.ID, true

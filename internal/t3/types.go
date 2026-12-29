@@ -48,6 +48,7 @@ type (
 
 		QueuePosition       int64
 		QueueHeld           bool   // queued, and T3 starts it only when somebody says so
+		FreshContext        bool   // started a fresh provider conversation rather than continuing the prior one
 		SteerWhenReadyRunID string // queued, but only until it can go into this run
 	}
 	Message struct {
@@ -82,6 +83,10 @@ type (
 	Task struct{ TaskID, Kind, RunID, ItemID string }
 	// Change is what happens to one file.
 	Change struct{ Operation, Path, OldPath string }
+	// ApprovalOption is one choice T3 names on an approval request.
+	ApprovalOption struct {
+		Decision, Label, Warning string
+	}
 	// TurnItem is one line of a turn; Type says which fields it has.
 	TurnItem struct {
 		ID, Type, RunID, Status, Title, MessageID, Text string
@@ -103,8 +108,8 @@ type (
 
 		StartedAt, UpdatedAt, CompletedAt string
 		RequestID, RequestKind, Prompt    string
-		Options                           []struct{ Decision, Warning string } // the answers to an approval, if T3 names them
-		Fields                            map[string]json.RawMessage           `json:"-"` // of an approval: all of them, by T3's names
+		Options                           []ApprovalOption           // the answers to an approval, if T3 names them
+		Fields                            map[string]json.RawMessage `json:"-"` // of an approval: all of them, by T3's names
 		SecretStatus                      string
 		Questions                         []Question
 

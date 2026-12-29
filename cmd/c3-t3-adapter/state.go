@@ -45,11 +45,13 @@ type threadState struct {
 	Stuck  string // the run that went on after /stop
 	Offers int64  // how often C3 offered to kill the agent; each /stop does it anew
 
-	IsFresh     bool                // the next message starts with an empty context
-	Fresh       string              `json:",omitempty"` // the last message that took that, by T3's id, or byItsWords
-	FullRun     string              // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
-	RunSheet    map[string]string   `json:",omitempty"` // non-board sheet reply mode ("asked" or "direct"), by run id (or message id until its run starts)
-	DeniedFiles map[string][]string `json:",omitempty"` // file paths the user denied in a reply approval, by run ("*" denies all)
+	IsFresh              bool                // the next message starts with an empty context
+	Fresh                string              `json:",omitempty"` // the last message that took that, by T3's id, or byItsWords
+	SessionGrants        map[string][]string `json:",omitempty"` // granted providerThreadID -> non-guest chat routes held when acceptForSession was granted
+	SessionGrantFallback *sessionGrant       `json:",omitempty"` // fallback acceptForSession scope when T3 had not reported a providerThreadID yet
+	FullRun              string              // the last run seen at work with full access: Antigravity's keeps it when the thread loses it
+	RunSheet             map[string]string   `json:",omitempty"` // non-board sheet reply mode ("asked" or "direct"), by run id (or message id until its run starts)
+	DeniedFiles          map[string][]string `json:",omitempty"` // file paths the user denied in a reply approval, by run ("*" denies all)
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 
@@ -65,17 +67,56 @@ type threadState struct {
 }
 
 const (
-	mostPast  = 5
-	keptAlone = 30 * 24 * time.Hour
+	mostPast         = 5
+	keptAlone        = 30 * 24 * time.Hour
+	maxSessionGrants = 20
 )
+
+// sessionGrant records a fallback acceptForSession approval when T3 had not
+// yet reported a ProviderThreadID for the granted conversation.
+type sessionGrant struct {
+	RunID     string   `json:",omitempty"` // run in which the grant was recorded (used to promote to SessionGrants once ProviderThreadID is reported)
+	Chats     []string `json:",omitempty"` // non-guest chat routes held when granted
+	ResetMsgs []string `json:",omitempty"` // freshContext message IDs dispatched while fallback is active; clears once one actually starts running
+}
+
+func (g *sessionGrant) clone() *sessionGrant {
+	if g == nil {
+		return nil
+	}
+	return &sessionGrant{
+		RunID:     g.RunID,
+		Chats:     slices.Clone(g.Chats),
+		ResetMsgs: slices.Clone(g.ResetMsgs),
+	}
+}
+
+func cloneSessionGrants(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string][]string, len(src))
+	for k, v := range src {
+		dst[k] = slices.Clone(v)
+	}
+	return dst
+}
+
+func (s *threadState) hasSessionGrant() bool {
+	return len(s.SessionGrants) > 0 || s.SessionGrantFallback != nil
+}
 
 // alone is what stays of a thread that C3 no longer serves, so that no message goes in twice or past a /stop when it
 // gets a chat back. It is nil if nothing has to.
 func (s *threadState) alone() *threadState {
-	if len(s.Past) == 0 && s.Strict == "" {
+	if len(s.Past) == 0 && s.Strict == "" && !s.hasSessionGrant() {
 		return nil
 	}
-	return &threadState{Folder: s.Folder, Handed: s.Handed, Refused: s.Refused, Past: s.Past, Strict: s.Strict, LeftAt: time.Now()}
+	return &threadState{
+		Folder: s.Folder, Handed: s.Handed, Refused: s.Refused, Past: s.Past, Strict: s.Strict,
+		SessionGrants: cloneSessionGrants(s.SessionGrants), SessionGrantFallback: s.SessionGrantFallback.clone(),
+		LeftAt: time.Now(),
+	}
 }
 
 // chatState is what C3 must still know about one of a thread's chats.
@@ -489,7 +530,7 @@ func (s *store) connected() []string {
 // save writes the file. The caller holds the lock.
 func (s *store) save() error {
 	maps.DeleteFunc(s.threads, func(_ string, thread *threadState) bool {
-		return len(thread.Chats) == 0 && thread.Strict == "" && !thread.LeftAt.IsZero() && time.Since(thread.LeftAt) > keptAlone
+		return len(thread.Chats) == 0 && thread.Strict == "" && !thread.hasSessionGrant() && !thread.LeftAt.IsZero() && time.Since(thread.LeftAt) > keptAlone
 	})
 	data, err := json.Marshal(savedFile{fileVersion, s.threads, s.told, s.left})
 	if err != nil {

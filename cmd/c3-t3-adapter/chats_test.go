@@ -58,7 +58,7 @@ func aMember(t *testing.T) *member {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &member{runner: newRunner(t.Context(), newFakeT3(), store), conversation: newConversation(store.thread(threadID)), cards: newCards()}
+	m := &member{runner: newRunner(t.Context(), newFakeT3(), store), conversation: newConversation(store.thread(threadID)), cards: newCards(), canPermSession: true}
 	m.id = threadID
 	return m
 }

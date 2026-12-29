@@ -86,7 +86,7 @@ func arguments(input json.RawMessage, said []field) (given []field) {
 	if start, _ := decoder.Token(); start != json.Delim('{') {
 		return []field{{"input", input}}
 	}
-	taken := []string{"tool", "warning", "server", "in", "size"} // the last three are the broker's
+	taken := []string{"tool", "warning", "sessionallow", "sessionwarning", "server", "in", "size"} // the last three are the broker's
 	for _, name := range labels {
 		taken = append(taken, plain(name))
 	}
@@ -112,10 +112,14 @@ func arguments(input json.RawMessage, said []field) (given []field) {
 // counts only for the card with the same id, and so for what it showed.
 func (m *member) approval(chat *chatState, item t3.TurnItem, now time.Time) card {
 	request := m.requests[item.RequestID]
-	once := slices.IndexFunc(item.Options, func(option struct{ Decision, Warning string }) bool { return option.Decision == "accept" })
+	once := slices.IndexFunc(item.Options, func(option t3.ApprovalOption) bool { return option.Decision == "accept" })
 	if !isApproval(request) || kinds[request.Kind] == "" || item.Options != nil && once < 0 {
 		return card{}
 	}
+	session := slices.IndexFunc(item.Options, func(option t3.ApprovalOption) bool { return option.Decision == "acceptForSession" })
+	runID := cmp.Or(item.RunID, m.currentRun())
+	_, isBound := m.boundTo(runID)
+	allowSession := m.canPermSession && session >= 0 && !slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) && !isBound && m.isOwners(runID) && !m.hasNonOwnerWork()
 	call, isWhole := m.whole(m.behind(item), now)
 	seen, isSeen := m.witnessed(item, request)
 	if hasWaited := m.hasWaited("card "+request.ID, m.delay, now); !isSeen && !hasWaited && (!isWhole || hasHooks(item)) {
@@ -127,14 +131,24 @@ func (m *member) approval(chat *chatState, item t3.TurnItem, now time.Time) card
 			said = append(said, field{cmp.Or(labels[name], name), item.Fields[name]})
 		}
 	}
+	onceWarning := ""
 	if once >= 0 {
-		said = append(said, texts("warning", item.Options[once].Warning)...)
+		onceWarning = item.Options[once].Warning
+		said = append(said, texts("warning", onceWarning)...)
 	}
-	c := m.told(item, call, said)
+	if allowSession {
+		if label := strings.TrimSpace(item.Options[session].Label); label != "" {
+			said = append(said, texts("session-allow", label)...)
+		}
+		if warn := strings.TrimSpace(item.Options[session].Warning); warn != "" && warn != strings.TrimSpace(onceWarning) {
+			said = append(said, texts("session-warning", warn)...)
+		}
+	}
+	c := m.told(item, call, said, allowSession)
 	one := m.wholes[call.ID]
 	c.isAsked = one.isAnswered && one.UpdatedAt != one.told.UpdatedAt
 	if isSeen && chat.tapped[c.id] == "" { // a tap holds when the hooks' word comes after it
-		c = m.written(card{item: item, tool: seen.tool, folder: seen.folder, server: seen.server}, arguments(seen.input, said), said, "")
+		c = m.written(card{item: item, tool: seen.tool, folder: seen.folder, server: seen.server, allowSession: allowSession}, arguments(seen.input, said), said, "")
 	}
 	return c
 }
@@ -191,9 +205,9 @@ func (m *member) askWhole(call t3.TurnItem) {
 }
 
 // told is a card by T3's word alone. The thing itself comes first.
-func (m *member) told(item, call t3.TurnItem, said []field) card {
+func (m *member) told(item, call t3.TurnItem, said []field, allowSession bool) card {
 	kind := m.requests[item.RequestID].Kind
-	c := card{item: item, tool: cmp.Or(calls[call.Type].title, kinds[kind])}
+	c := card{item: item, tool: cmp.Or(calls[call.Type].title, kinds[kind]), allowSession: allowSession}
 	if call.Type != "" && kind != calls[call.Type].usual {
 		c.tool += " (" + kinds[kind] + ")"
 	}
@@ -277,6 +291,10 @@ func (m *member) written(c card, call, said []field, note string) card {
 			note = strings.TrimSpace(note + "\n" + whose[1])
 		}
 	}
-	c.note, c.id = note, m.cardID(c.item.RequestID, c.tool, c.folder, fmt.Sprint(c.server), string(c.input), note)
+	idParts := []string{c.item.RequestID, c.tool, c.folder, fmt.Sprint(c.server), string(c.input), note}
+	if c.allowSession {
+		idParts = append(idParts, "session")
+	}
+	c.note, c.id = note, m.cardID(idParts...)
 	return c
 }
