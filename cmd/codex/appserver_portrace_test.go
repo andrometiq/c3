@@ -627,16 +627,25 @@ func waitForPIDExit(t *testing.T, process string, pid int) {
 func waitForProcessGroupExit(t *testing.T, pgid int) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
+	var lastErr error
 	for time.Now().Before(deadline) {
 		err := syscall.Kill(-pgid, 0)
 		if err == syscall.ESRCH {
 			return
 		}
-		if err != nil {
+		// On Darwin (XNU), kill(-pgid, 0) can transiently return EPERM while
+		// the last process in the group is a zombie being reaped before the
+		// pgrp disappears with ESRCH; keep polling until deadline.
+		if err != nil && err != syscall.EPERM {
 			t.Errorf("probe fake app-server process group %d after cleanup: %v", pgid, err)
 			return
 		}
+		lastErr = err
 		time.Sleep(10 * time.Millisecond)
+	}
+	if lastErr != nil {
+		t.Errorf("probe fake app-server process group %d after cleanup: %v", pgid, lastErr)
+		return
 	}
 	t.Errorf("defect: fake app-server process group %d survived test cleanup; it will become an orphan", pgid)
 }
