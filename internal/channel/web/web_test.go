@@ -76,6 +76,8 @@ func (host *fakeHost) Logf(format string, args ...any) {
 }
 
 func (host *fakeHost) Done() <-chan struct{} {
+	host.mu.Lock()
+	defer host.mu.Unlock()
 	if host.done == nil {
 		host.done = make(chan struct{})
 	}

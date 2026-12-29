@@ -797,9 +797,29 @@ func (b *boardChannel) endRecording(number int64, key string, recording *boardRe
 		return nil
 	})
 	if host, _ := b.boardHost(); err == nil && inbound != nil && host != nil {
-		if host.GateInbound(inbound) != channel.GateInboundAllow || !host.Emit(inbound) {
+		if host.GateInbound(inbound) != channel.GateInboundAllow {
 			err = errors.New("the session's route did not take it")
-		} else {
+		} else if durable, ok := host.(channel.DurableEmitter); ok {
+			ctx, cancel := withEmitWaitTimeout(context.Background())
+			storedCh, submitErr := durable.SubmitDurable(ctx, inbound)
+			cancel()
+			if submitErr != nil {
+				err = submitErr
+			} else {
+				select {
+				case err = <-storedCh:
+				case <-host.Done():
+					select {
+					case err = <-storedCh:
+					default:
+						err = channel.ErrEmitBusy
+					}
+				}
+			}
+		} else if !host.Emit(inbound) {
+			err = errors.New("the session's route did not take it")
+		}
+		if err == nil {
 			err = b.withBoard(number, func(board *boardState) error { return b.appendLocked(board, entry) })
 			b.refreshWaiting(number)
 		}

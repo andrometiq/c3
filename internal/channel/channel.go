@@ -25,6 +25,40 @@ var ErrAttachmentTooLarge = errors.New("attachment over the channel's download l
 // change of one. After any other failure it can have arrived, or arrive with the next try.
 var ErrRefused = errors.New("the chat refused the message")
 
+// ErrEmitBusy reports that a route worker could not accept or durably store an
+// inbound right now (saturated queue, stopped worker, or expired wait context),
+// so the caller should ask its client to retry with the same client id.
+var ErrEmitBusy = errors.New("route worker busy")
+
+// DurableEmitter is an optional Host extension for channels whose acceptance
+// cannot be acknowledged until the message is durably stored in the broker's
+// inbound queue (e.g. web chat and boards).
+//
+// SubmitDurable separates worker-queue admission from durable storage
+// completion so a channel never treats an already-enqueued job as unsubmitted
+// when an HTTP request disconnects or its wait deadline expires:
+//   - If SubmitDurable returns a non-nil error (matching ErrEmitBusy when the
+//     worker queue is full, stopped, or ctx expires before enqueue; another
+//     error for an invalid inbound), the job was NOT enqueued and will not be
+//     stored.
+//   - If SubmitDurable returns (storedCh, nil), the job IS enqueued on the
+//     route worker. storedCh receives exactly one result once the worker
+//     finishes durable storage (nil once persisted, observed already stored,
+//     or handled by sleep gating; an error matching ErrEmitBusy if the worker
+//     stops before storing it; or a non-busy error if durable persistence
+//     itself fails, such as a disk error or disabled queue), without waiting
+//     for debounce or downstream adapter delivery. Callers waiting on storedCh
+//     should also select on Host.Done() in case the broker shuts down while a
+//     worker is blocked.
+//
+// Note: synthesized channel events (Inbound.IsEvent()) bypass b.Queue and are
+// routed through flushEvent rather than durable message storage; SubmitDurable
+// reports nil on storedCh once an event job has been handled (or once an agent
+// tap is persisted during worker shutdown).
+type DurableEmitter interface {
+	SubmitDurable(ctx context.Context, in *c3types.Inbound, sources ...*intake.Source) (<-chan error, error)
+}
+
 // AttachmentTransientError marks a fetch failure worth retrying: a network or
 // deadline failure, a server 5xx, or a rate limit. After is the wait the server
 // asked for (429 retry_after), or zero. Any other fetch error is permanent.

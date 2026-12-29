@@ -87,6 +87,9 @@ func (c *Channel) boardInbound(host channel.Host, name string, number int64, act
 				c.board.logf("board: log %q action %d: %v", name, inbound.MessageID, err)
 			}
 		},
+		onAfterAccept: func() {
+			c.board.refreshWaiting(number)
+		},
 	}
 }
 

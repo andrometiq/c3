@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -28,8 +29,9 @@ func NewBrokerHost(b *Broker, chanName string) *BrokerHost {
 	return &BrokerHost{broker: b, channel: chanName}
 }
 
-// Compile-time check: BrokerHost implements channel.Host.
+// Compile-time checks: BrokerHost implements channel.Host and channel.DurableEmitter.
 var _ channel.Host = (*BrokerHost)(nil)
+var _ channel.DurableEmitter = (*BrokerHost)(nil)
 
 // Synthesize delegates browser-requested speech to the registered TTS plugin.
 func (h *BrokerHost) Synthesize(ctx context.Context, request c3types.SpeechRequest) (c3types.SpeechResult, error) {
@@ -148,6 +150,63 @@ func (h *BrokerHost) Emit(in *c3types.Inbound, sources ...*intake.Source) bool {
 		return false
 	}
 	return true
+}
+
+// SubmitDurable submits an inbound to the per-route worker pool and returns a
+// channel that receives the durable-storage outcome once the worker processes
+// it. A non-nil returned error means the job was NOT enqueued (worker queue
+// full, stopped, ctx expired before enqueue, or nil inbound).
+//
+// Once (storedCh, nil) is returned, the job is owned by the worker and will be
+// stored even if the caller stops waiting. Callers waiting on storedCh should
+// also select on h.Done() in case the broker shuts down while a worker is
+// blocked.
+func (h *BrokerHost) SubmitDurable(ctx context.Context, in *c3types.Inbound, sources ...*intake.Source) (<-chan error, error) {
+	if in == nil {
+		return nil, errors.New("submit durable: nil inbound")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %v", channel.ErrEmitBusy, err)
+	}
+	cp := cloneVoiceInbound(*in)
+	if cp.Kind == c3types.InboundSystem && cp.Timestamp.IsZero() {
+		cp.Timestamp = time.Now().UTC()
+	}
+	key := MakeRouteKey(in.Channel, in.ChatID, in.TopicID)
+	if !in.IsEvent() && !h.broker.isFromGuest(in) {
+		h.broker.heardIn(key)
+	}
+	storedCh := make(chan error, 1)
+	job := Job{Kind: JobInbound, Inbound: &cp, source: intake.Optional(sources), StoredCh: storedCh}
+	if !h.broker.Workers.SubmitWaitContext(ctx, key, job) {
+		log.Printf("emit durable SATURATED chan=%s chat=%d topic=%s msg=%d: worker queue full or stopped",
+			in.Channel, in.ChatID, TopicPtrStr(in.TopicID), in.MessageID)
+		return nil, channel.ErrEmitBusy
+	}
+	return storedCh, nil
+}
+
+// EmitDurable submits an inbound via SubmitDurable and waits until durable
+// storage finishes, ctx expires, or the broker shuts down.
+func (h *BrokerHost) EmitDurable(ctx context.Context, in *c3types.Inbound, sources ...*intake.Source) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	storedCh, err := h.SubmitDurable(ctx, in, sources...)
+	if err != nil {
+		return err
+	}
+	select {
+	case err := <-storedCh:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %v", channel.ErrEmitBusy, ctx.Err())
+	case <-h.broker.ctx.Done():
+		return fmt.Errorf("%w: %v", channel.ErrEmitBusy, h.broker.ctx.Err())
+	}
 }
 
 // Logf writes to the broker's structured log (currently stdlib log).

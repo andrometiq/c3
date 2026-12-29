@@ -78,8 +78,20 @@ const submitRetryInterval = 25 * time.Millisecond
 // false return means the caller must hold the channel's offset so the message is
 // redelivered rather than lost.
 func (p *WorkerPool) SubmitWait(key RouteKey, job Job) bool {
+	return p.SubmitWaitContext(context.Background(), key, job)
+}
+
+// SubmitWaitContext is SubmitWait that also stops waiting if ctx is canceled.
+func (p *WorkerPool) SubmitWaitContext(ctx context.Context, key RouteKey, job Job) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	if p.Submit(key, job) {
 		return true // fast path: room now, no timers allocated
+	}
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
 	}
 	deadline := time.NewTimer(submitGraceWindow)
 	defer deadline.Stop()
@@ -87,6 +99,8 @@ func (p *WorkerPool) SubmitWait(key RouteKey, job Job) bool {
 	defer tick.Stop()
 	for {
 		select {
+		case <-ctxDone:
+			return false
 		case <-p.ctx.Done():
 			return false
 		case <-deadline.C:

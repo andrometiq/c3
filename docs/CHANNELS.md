@@ -223,10 +223,10 @@ For voice, set `Attachments[0].Kind = "voice"` and `.FileID`. The broker first p
 These are code-verified constraints, listed in the order they mattered. Each
 heading records whether the web phase-1 broker work resolved or accepted it.
 
-### 1. `Emit` acceptance versus durability — documented contract
+### 1. `Emit` acceptance versus durability — resolved for web, documented for push transports
 
-**Status: resolved for web by an explicit retry contract; the honest crash
-window is accepted for phase 1.**
+**Status: resolved for web and boards via `DurableEmitter.SubmitDurable`; the
+general push-transport constraint remains documented.**
 
 `Emit` returns `false` when the per-route worker is saturated (after a grace window) or stopped. On `false`, **the message has not been persisted anywhere** and the broker cannot recover it.
 
@@ -236,15 +236,26 @@ The correct handling is **not** to advance past it. It is:
 
 That reverses what earlier revisions of this document and the godoc in `channel.go` said. The earlier contract ("resolve the staged bookkeeping yourself") described a capacity **drop** — silent, unrecoverable loss of a message the user sent — which the v0.1.0 release audit removed. `BrokerHost.Emit` in `internal/broker/host.go` now records the reversal, and the Telegram implementation (`internal/channel/telegram/poll.go`, in `dispatchMessage`) implements it: on `false` it deliberately does **not** mark the update done, removes just that update's staged seam entry, and forgets its dedup record so the redelivery genuinely re-dispatches.
 
-**Why this is a blocker rather than a footnote:** that contract is only satisfiable on a *pull* transport with a server-side cursor. Telegram's `getUpdates` retains unacknowledged updates and redelivers them; withholding the acknowledgement is a real backpressure primitive. A *push* transport has nothing to hold. Slack's Events API is an HTTP POST needing a 200 within three seconds, with three retries and then the event is gone; Socket Mode has the same ceiling on the envelope ack; and unrelated events keep arriving meanwhile, so there is no contiguous prefix to hold in the first place. For those transports, `Emit → false` is permanent loss, and the interface offers no recovery primitive — no error return, no park, no blocking variant, no "wake me when the route drains."
+**Why this is a blocker rather than a footnote:** that contract is only satisfiable on a *pull* transport with a server-side cursor, or a client-controlled HTTP transport that waits for durable enqueue before acknowledging. Telegram's `getUpdates` retains unacknowledged updates and redelivers them; withholding the acknowledgement is a real backpressure primitive. A third-party *push* transport with a tight webhook deadline (such as Slack's Events API, needing a 200 within three seconds, with three retries and then the event is gone) still cannot hold backpressure across arbitrary disk or worker stalls.
 
 The interface godoc now states the contract. Telegram leaves the update
-unacknowledged. Web calls `GateInbound` and `Emit` synchronously from `POST
-/send`: `false` returns `503` with `Retry-After: 2`, and the browser keeps and
-retries the same `client_id`. `true` means accepted onto the worker queue, not
-durably appended; a broker crash between that acceptance and the worker's
-append can lose the message. The phase-1 UI therefore says “sent”, not
-“delivered”.
+unacknowledged. Web and boards discover the optional `channel.DurableEmitter`
+interface (`SubmitDurable`) on `BrokerHost`: `POST /send`, `POST /voice-note`,
+board act/file/voice endpoints, and the board recording-end timer
+(`endRecording` in `internal/channel/web/board.go`) call `GateInbound` and
+`SubmitDurable` and wait until the route worker durably appends the row to the
+on-disk queue (without waiting for debounce or downstream adapter delivery)
+before returning `202` ("sent") or appending to `board.log`. `SubmitDurable`
+separates enqueue refusal from storage completion: once a job is enqueued on
+the route worker, a background completion step finishes accepting and echoing
+(or logging) it even if the HTTP caller disconnects or its bounded wait timeout
+(strictly shorter than the HTTP write deadline) expires; retries with the same
+`client_id` join that in-flight store instead of emitting a duplicate row. When
+the route worker is saturated, stopped, or the wait timeout expires
+(`channel.ErrEmitBusy`), web returns `503` with `Retry-After: 2`; when durable
+persistence itself fails (disk error or disabled queue), web returns `500` with
+an error instead of accepting or echoing the message, and resets the `client_id`
+so retries can re-emit.
 
 ### 2. Persisted callbacks — fixed
 

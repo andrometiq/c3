@@ -657,7 +657,7 @@ func (b *Broker) attachWeb(conn *ipc.Conn, stub *Stub, steal, replay, add bool) 
 	if !b.tryClaim(conn, stub, key, "web", steal, replay, add) {
 		return
 	}
-	b.recordSessionAttachment(stub)
+	b.recordSessionAttachmentForAttach(stub, replay)
 	var notice string
 	if !replay { // nobody asked for a link, or reads the answer
 		frontOrigin := b.webChatFrontOrigin()
@@ -746,7 +746,7 @@ func (b *Broker) attachDM(conn *ipc.Conn, stub *Stub, chanName string, isCertain
 	// route is universal and deliberately never cwd-mapped, so persistMapping
 	// (which also writes a cwd default) is the wrong tool here — record the
 	// session attachment only, keyed on the session id (nil TopicID = DM).
-	b.recordSessionAttachment(stub)
+	b.recordSessionAttachmentForAttach(stub, replay)
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 		Op:              ipc.OpAttached,
 		OK:              true,
@@ -838,7 +838,7 @@ func (b *Broker) attachByTopicID(conn *ipc.Conn, stub *Stub, chanName string, ch
 	if !b.tryClaim(conn, stub, key, tp.Name, steal, replay, add) {
 		return
 	}
-	b.persistMapping(stub, chanName, gCfg.ChatID, topicID, tp.Name, gName)
+	b.persistMappingForAttach(stub, chanName, gCfg.ChatID, topicID, tp.Name, gName, replay)
 
 	_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 		Op:              ipc.OpAttached,
@@ -901,7 +901,7 @@ func (b *Broker) attachByName(conn *ipc.Conn, stub *Stub, chanName, name, cwd, g
 		if !b.tryClaim(conn, stub, key, tp.Name, steal, replay, add) {
 			return
 		}
-		b.persistMapping(stub, chanName, tp.ChatID, tp.TopicID, tp.Name, tp.Group)
+		b.persistMappingForAttach(stub, chanName, tp.ChatID, tp.TopicID, tp.Name, tp.Group, replay)
 		_ = conn.WriteJSON(b.withRouteSet(stub, b.withBacklog(key, ipc.AttachedMsg{
 			Op: ipc.OpAttached, OK: true,
 			Status:  ipc.AttachStatusOK,
@@ -985,7 +985,7 @@ func (b *Broker) createAndClaim(conn *ipc.Conn, stub *Stub, chanName, gName stri
 		return
 	}
 	if cwd != "" {
-		b.persistMapping(stub, chanName, chatID, topicID, name, gName)
+		b.persistMappingForAttach(stub, chanName, chatID, topicID, name, gName, replay)
 	}
 	_ = b.SaveMappings()
 
@@ -1909,7 +1909,45 @@ func (b *Broker) nonTopicRouteName(key RouteKey) string {
 	return "dm"
 }
 
+// preserveRecordedBoardsOnReplay reports whether a replay attach should leave
+// an existing recoverable session attachment untouched because stub's currently
+// held routes are a non-empty subset of the recorded routes and the record
+// additionally names boards that a replay never carries (covering both single-
+// route and multi-route replay sequences). handleRecoverSession reclaims or
+// preserves those boards next.
+func preserveRecordedBoardsOnReplay(mf *mappings.MappingsFile, stub *Stub, stableID string, now time.Time) bool {
+	existing, ok := mf.LookupSessionAttachment(stub.sessionFamily(), stableID)
+	if !ok || !existing.Recoverable(now, SessionAttachmentTTL) {
+		return false
+	}
+	routes, _ := stub.RouteSnapshot()
+	if len(routes) == 0 {
+		return false
+	}
+	recorded := make(map[RouteKey]bool)
+	for _, ref := range routeRefsFromSessionAttachment(existing) {
+		recorded[routeKeyFromRef(ref)] = true
+	}
+	held := make(map[RouteKey]bool, len(routes))
+	for _, route := range routes {
+		if !recorded[route] {
+			return false
+		}
+		held[route] = true
+	}
+	for key := range recorded {
+		if isBoardRoute(key) && !held[key] {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Broker) persistMapping(stub *Stub, chanName string, chatID, topicID int64, name, group string) {
+	b.persistMappingForAttach(stub, chanName, chatID, topicID, name, group, false)
+}
+
+func (b *Broker) persistMappingForAttach(stub *Stub, chanName string, chatID, topicID int64, name, group string, replay bool) {
 	now := time.Now().UTC()
 	cwd := resolveAttachCWD(stub.CWD, name)
 	// Read existing-mapping check and the Upsert(s) under the same mutation
@@ -1944,7 +1982,7 @@ func (b *Broker) persistMapping(stub *Stub, chanName string, chatID, topicID int
 		// records under it. Empty (non-hook session / recover hasn't arrived) →
 		// no recording (fail-closed). The DM route records via
 		// recordSessionAttachment instead (it must not also write a cwd default).
-		if stableID != "" && hasAttachment {
+		if stableID != "" && hasAttachment && !(replay && preserveRecordedBoardsOnReplay(mf, stub, stableID, now)) {
 			mf.UpsertSessionAttachment(stub.sessionFamily(), stableID, attachment)
 			persisted = true
 		}
@@ -1985,18 +2023,30 @@ func (b *Broker) persistMapping(stub *Stub, chanName string, chatID, topicID int
 // the host exposes no session id. Topic attaches record via persistMapping
 // instead (which records the session attachment AND the cwd default together).
 func (b *Broker) recordSessionAttachment(stub *Stub) {
+	b.recordSessionAttachmentForAttach(stub, false)
+}
+
+func (b *Broker) recordSessionAttachmentForAttach(stub *Stub, replay bool) {
 	sid := stub.StableSessionIDValue()
 	if sid == "" {
 		return
 	}
-	attachment, ok := b.sessionAttachmentForStub(stub, stub.CWD, time.Now().UTC())
+	now := time.Now().UTC()
+	attachment, ok := b.sessionAttachmentForStub(stub, stub.CWD, now)
 	if !ok {
 		return
 	}
+	persisted := false
 	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		if replay && preserveRecordedBoardsOnReplay(mf, stub, sid, now) {
+			return
+		}
 		mf.UpsertSessionAttachment(stub.sessionFamily(), sid, attachment)
+		persisted = true
 	})
-	_ = b.SaveMappings()
+	if persisted {
+		_ = b.SaveMappings()
+	}
 }
 
 func (b *Broker) sessionAttachmentForStub(stub *Stub, cwd string, at time.Time) (mappings.SessionAttachment, bool) {

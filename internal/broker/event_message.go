@@ -117,7 +117,7 @@ func (w *RouteWorker) storeEvent(ev, converted *c3types.Inbound) error {
 		return errors.New("durable queue unavailable")
 	}
 	if ev.Kind != c3types.InboundCallback {
-		_, err := w.store(inboundOccurrence{Inbound: converted})
+		_, err := w.store(inboundOccurrence{Inbound: converted}, false)
 		return err
 	}
 	qrk := queueRouteKey(w.key)

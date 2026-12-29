@@ -375,7 +375,7 @@ func (c *Channel) logPencil(key clientMessageKey, content string, number int64, 
 		c.clientMu.Lock()
 		if current := c.boardClientMessages[key]; current == record {
 			current.mu.Lock()
-			if current.status == 0 {
+			if current.status.Load() == 0 {
 				delete(c.boardClientMessages, key)
 			}
 			current.mu.Unlock()
@@ -384,7 +384,7 @@ func (c *Channel) logPencil(key clientMessageKey, content string, number int64, 
 		return 0, err
 	}
 	record.messageID = messageID
-	record.status = http.StatusAccepted
+	record.status.Store(http.StatusAccepted)
 	record.mu.Unlock()
 	return messageID, nil
 }

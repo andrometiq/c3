@@ -18,8 +18,6 @@ lands; git history keeps the rest.
 
 ## Small fixes that wait for nothing
 
-- **Store first, then accept:** the web chat says "sent" before a message is on disk (`docs/CHANNELS.md`, "`Emit`
-  acceptance versus durability").
 - After a cancelled fetch in Claude Code or Antigravity the next one says "queue is empty"; the messages come a minute
   later. In Grok, a fetch that takes only a part can make messages show twice, and one that leaves nothing can leave
   them queued.
@@ -37,7 +35,7 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
 
 1. **Left of what is built.** An answer that C3 passes on isn't a real reply to its message and can't be edited. On
    Supervised, C3's own tools wait for a yes in T3 with every agent but Claude Code. Asking something back counts as
-   Deny. One helper of a thread can't be stopped alone. `auto_attach_on_resume: false` costs T3 threads their topic. The self-check doesn't run by itself
+   Deny. One helper of a thread can't be stopped alone. The self-check doesn't run by itself
    for a new T3 version.
 2. **Start threads.** Agent, model, mode and worktree for a new thread, and the first thread of a fresh T3: today a new
    thread takes the project's or another thread's model, in the project's own folder.

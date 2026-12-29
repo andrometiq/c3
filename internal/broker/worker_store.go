@@ -129,27 +129,40 @@ type batched struct {
 // message again that could not be stored, so that it must not go to the session
 // before that; "" when nobody does.
 func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
+	_ = w.acceptItem(item, resender, false)
+}
+
+// acceptItem is accept with durable-caller reporting: when requireDurable is
+// true, a storage failure (including a disabled queue) returns the error
+// without forwarding an unstored message or posting a chat warning, because the
+// waiting HTTP caller refuses acceptance and surfaces the error directly.
+func (w *RouteWorker) acceptItem(item inboundOccurrence, resender string, requireDurable bool) (err error) {
 	if w.broker == nil {
-		return
+		if requireDurable {
+			return errors.New("broker unavailable")
+		}
+		return nil
 	}
-	defer recoverGoroutine("worker.accept")
+	defer recoverGoroutineThen("worker.accept", func() {
+		err = errors.New("internal panic")
+	})
 	isDone, queuedNotice := w.broker.passesAsleep(w.key, item.Inbound)
 	if isDone {
 		w.noteStored(item)
 		w.markPersisted(item.Inbound)
-		return
+		return nil
 	}
 	started := time.Now() // the store is part of the window
-	m, err := w.store(item)
+	m, err := w.store(item, requireDurable)
 	if err != nil {
-		w.noteUnstored(item.Inbound, err, resender)
-		if resender != "" || len(m.voices) > 0 {
-			return
+		w.noteUnstored(item.Inbound, err, resender, !requireDurable)
+		if requireDurable || resender != "" || len(m.voices) > 0 {
+			return err
 		}
 		m = &batched{inboundOccurrence: item} // the live session is this message's only chance
 	}
 	if m == nil {
-		return // stored before
+		return nil // stored before
 	}
 	if queuedNotice != "" && err == nil {
 		w.broker.sayOfSleep(w.key, queuedNotice, nil)
@@ -159,14 +172,18 @@ func (w *RouteWorker) accept(item inboundOccurrence, resender string) {
 	}
 	w.batch = append(w.batch, *m)
 	w.markCollecting()
+	return nil
 }
 
-func (w *RouteWorker) noteUnstored(in *c3types.Inbound, err error, resender string) {
+func (w *RouteWorker) noteUnstored(in *c3types.Inbound, err error, resender string, sendNotice bool) {
 	log.Printf("queue append FAIL chan=%s chat=%d topic=%s msg=%d: %v — resender=%q — kind=%s len=%d",
 		w.key.Channel, w.key.ChatID, TopicKeyStr(w.key), in.MessageID, err, resender, messageKind(in), len(in.Text))
 	// The offset holds, so Telegram sends the update again. Forget it in the poll
 	// loop's dedup too, or it is skipped there until its entry runs out.
 	w.markPersistFailed(in)
+	if !sendNotice {
+		return
+	}
 	// Cooldown'd, so a stuck disk doesn't spam.
 	w.notePersistFailure(resender)
 }
@@ -176,7 +193,7 @@ func (w *RouteWorker) noteUnstored(in *c3types.Inbound, err error, resender stri
 // are stored with placeholders and what is still pending: nothing here waits for
 // speech to text. The row is nil, without an error, for a message that was
 // stored before.
-func (w *RouteWorker) store(item inboundOccurrence) (m *batched, err error) {
+func (w *RouteWorker) store(item inboundOccurrence, requireDurable bool) (m *batched, err error) {
 	in := item.Inbound
 	m = &batched{inboundOccurrence: item}
 	noteStored := sync.OnceFunc(func() { w.noteStored(item) })
@@ -200,6 +217,9 @@ func (w *RouteWorker) store(item inboundOccurrence) (m *batched, err error) {
 		pending = append(pending, att.FileID)
 	}
 	if w.broker.Queue == nil {
+		if requireDurable {
+			return m, errors.New("durable queue is unavailable")
+		}
 		// No durable copy: hold the Telegram frontier for a replay after a restart
 		// with a working queue. The poll loop's dedup stays, so redeliveries stay
 		// paced. Live delivery is best effort.

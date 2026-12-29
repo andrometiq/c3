@@ -31,12 +31,15 @@ type MappingsFile struct {
 	// runs. Its adapter asks for them again when C3 restarts and must not get
 	// them that way.
 	TakenRoutes []TakenRoute `json:"taken_routes,omitempty"`
-	// AutoAttachOnResume gates whether a resumed session is automatically
-	// re-attached to its last topic (broker.handleRecoverSession). nil/absent ⇒
-	// ENABLED (the redesign default: a resume re-claims the session's OWN route,
-	// which is safe by construction). Explicit false ⇒ DISABLED: the SessionStart
-	// hook still records the resume handoff, but the broker does not auto-re-claim
-	// the last route. A *bool (not a plain bool) is required to tell "unset"
+	// AutoAttachOnResume gates whether a resumed standalone CLI session is
+	// automatically re-attached to its last topic (broker.handleRecoverSession).
+	// nil/absent ⇒ ENABLED (the redesign default: a resume re-claims the
+	// session's OWN route, which is safe by construction). Explicit false ⇒
+	// DISABLED for standalone CLI sessions: the SessionStart hook still records
+	// the resume handoff, but the broker does not auto-re-claim the last route.
+	// Persistent T3 threads (stub.Thread != "") still reclaim their explicitly
+	// attached topics and boards across broker/adapter restarts unless explicitly
+	// detached. A *bool (not a plain bool) is required to tell "unset"
 	// (default-on) apart from an explicit false — the same pointer trick as
 	// channels.rich_inbound, which also defaults true.
 	// omitempty keeps pre-feature (nil) and default-on config files byte-identical.

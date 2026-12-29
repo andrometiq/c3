@@ -1359,7 +1359,7 @@ channel can actually read replies aloud.
 
 1. Web is a real `Channel`; its route is `(web, operator user id, no topic)`.
 2. A session still owns one route at a time; switching channels releases the old claim.
-3. `Emit=true` means worker-queue acceptance, not durability; web retries only `false` responses.
+3. `Emit=true` means worker-queue acceptance, not durability; web retries only `false` responses. *(Updated: web and boards now discover `channel.DurableEmitter.SubmitDurable` and wait for durable queue storage before returning `202`, returning `500` on storage error and `503` with `Retry-After: 2` on busy/timeout while deduplicating retries of already-enqueued jobs.)*
 4. Persisted and persist-failed callbacks are per channel, never broker-global.
 5. Web config is typed (`enabled`, `listen`, `public_url`) and operator identity stays in Telegram config.
 6. Channels register Telegram-first in a log-and-continue loop; web depends on live Telegram for login-link delivery.

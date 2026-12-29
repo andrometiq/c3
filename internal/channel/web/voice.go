@@ -103,11 +103,13 @@ func (c *Channel) handleVoiceNote(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprintf(w, "{\"message_id\":%d}\n", messageID)
 }
 
-// extendVoiceDeadline gives a voice upload time to arrive and be transcoded.
+// extendVoiceDeadline gives a voice upload time to arrive, be transcoded, and
+// wait up to emitWaitTimeout for durable storage with headroom to write 503.
 func extendVoiceDeadline(w http.ResponseWriter) {
+	deadline := time.Now().Add(voiceTranscodeTimeout + emitWaitTimeout + 5*time.Second)
 	controller := http.NewResponseController(w)
-	_ = controller.SetReadDeadline(time.Now().Add(95 * time.Second))
-	_ = controller.SetWriteDeadline(time.Now().Add(95 * time.Second))
+	_ = controller.SetReadDeadline(deadline)
+	_ = controller.SetWriteDeadline(deadline)
 }
 
 // voicePart is a web chat voice note's place in a longer recording: its
@@ -176,7 +178,7 @@ func (c *Channel) acceptVoiceInbound(ctx context.Context, viewer boardViewer, cl
 	route := c.webChatInbound()
 	route.echo = func(inbound *c3types.Inbound, _ string) { c.echoOwnVoice(inbound, clientID, 0, part) }
 	if part.unsent != "" {
-		return c.acceptInbound(route, key, viewer.sender, part.line())
+		return c.acceptInbound(ctx, route, key, viewer.sender, part.line())
 	}
 	if line := part.line(); line != "" {
 		route.line = func(inbound *c3types.Inbound) { inbound.Text = line }
@@ -203,30 +205,47 @@ func (c *Channel) echoOwnVoice(inbound *c3types.Inbound, clientID string, durati
 // the audio together with fields, the note's own fields ("" in the web chat).
 func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clientMessageKey, sender c3types.Sender, mediaType, fields string, body []byte, echo func(inbound *c3types.Inbound, duration float64)) (int64, int, error) {
 	now := c.now()
-	record, pruned, messageID, status, err := c.claimClientMessage(route.records, key, "voice", voiceHash(fields, body), now, route.nextID)
-	if record == nil {
-		if pruned {
+	attempt := c.beginClientMessage(route.records, key, "voice", voiceHash(fields, body), now, route.nextID)
+	if !attempt.owner {
+		if attempt.pruned {
 			route.persist("stale client-message pruning")
 		}
-		return messageID, status, err
+		if attempt.pending != nil {
+			emitCtx, cancel := withEmitWaitTimeout(ctx)
+			defer cancel()
+			return c.waitPending(emitCtx, attempt.messageID, attempt.pending)
+		}
+		return attempt.messageID, attempt.status, attempt.err
 	}
-	if record.voiceFileID == "" {
+	record, p := attempt.record, attempt.pending
+
+	record.mu.Lock()
+	voiceFileID, voiceSize := record.voiceFileID, record.voiceSize
+	record.mu.Unlock()
+	if voiceFileID == "" {
 		fileID, size, duration, err := c.storeVoice(ctx, mediaType, body)
 		if err != nil {
-			messageID := record.messageID
-			record.mu.Unlock()
-			return messageID, 0, err
+			pendingErr := err
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				pendingErr = channel.ErrEmitBusy
+			}
+			c.finishFailed(route, record, p, pendingErr)
+			return record.messageID, 0, err
 		}
+		record.mu.Lock()
 		record.voiceFileID = fileID
 		record.voiceSize = size
 		record.voiceDuration = duration
+		record.mu.Unlock()
+		voiceFileID, voiceSize = fileID, size
 	}
 	if route.checkOpen != nil {
 		if err := route.checkOpen(); err != nil {
+			record.mu.Lock()
 			c.dropVoiceFile(record)
-			messageID := record.messageID
 			record.mu.Unlock()
-			return messageID, 0, err
+			c.finishFailed(route, record, p, err)
+			return record.messageID, 0, err
 		}
 	}
 	inbound := &c3types.Inbound{
@@ -234,7 +253,7 @@ func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clien
 		Sender: sender, Timestamp: now, ConvKind: c3types.ConvKindDM,
 		Kind: c3types.InboundMessage, V: c3types.InboundRecordVersion,
 		Attachments: []c3types.Attachment{{
-			Kind: "voice", FileID: record.voiceFileID, MIME: "audio/ogg", Size: record.voiceSize,
+			Kind: "voice", FileID: voiceFileID, MIME: "audio/ogg", Size: voiceSize,
 		}},
 	}
 	if route.line != nil {
@@ -242,32 +261,16 @@ func (c *Channel) acceptVoice(ctx context.Context, route inboundRoute, key clien
 	}
 	switch route.host.GateInbound(inbound) {
 	case channel.GateInboundAllow:
-		if !route.emit(inbound) {
-			messageID := record.messageID
-			record.mu.Unlock()
-			if pruned {
-				route.persist("stale client-message pruning")
-			}
-			return messageID, http.StatusServiceUnavailable, nil
-		}
-		record.status = http.StatusAccepted
-		messageID, duration := record.messageID, record.voiceDuration
-		record.mu.Unlock()
-		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
-			route.persist("client-message insert")
-		}
-		echo(inbound, duration)
-		c.pruneVoiceFiles()
-		return messageID, http.StatusAccepted, nil
+		return c.submitAndWait(ctx, route, key, record, p, attempt.pruned, inbound, func(in *c3types.Inbound, duration float64) {
+			echo(in, duration)
+			c.pruneVoiceFiles()
+		})
 	default:
+		record.mu.Lock()
 		c.dropVoiceFile(record)
-		record.status = http.StatusForbidden
-		messageID := record.messageID
 		record.mu.Unlock()
-		if pruned || !strings.HasPrefix(key.sessionID, frontViewerPrefix) {
-			route.persist("client-message insert")
-		}
-		return messageID, http.StatusForbidden, nil
+		c.finishForbidden(route, key, record, p, attempt.pruned)
+		return record.messageID, http.StatusForbidden, nil
 	}
 }
 
@@ -287,7 +290,12 @@ func voiceHash(fields string, body []byte) [32]byte {
 }
 
 // dropVoiceFile deletes a record's stored recording, which no message carries.
+// Never deletes audio once the voice note has been handed to the broker worker,
+// because a stored queue row may reference it. Caller holds record.mu.
 func (c *Channel) dropVoiceFile(record *clientMessage) {
+	if record.voiceSubmitted {
+		return
+	}
 	if path, _ := c.localAudioPath(record.voiceFileID, false); path != "" {
 		_ = os.Remove(path)
 	}

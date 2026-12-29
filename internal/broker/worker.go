@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -55,15 +56,20 @@ type Job struct {
 	Inbound          *c3types.Inbound
 	source           *intake.Source
 	attachmentsState intake.AttachmentsState
-	Outbound         *OutboundJob
-	Fetch            *FetchJob
-	Consume          *ConsumeJob
-	Backlog          *BacklogJob
-	DrainPeek        *DrainPeekJob
-	DrainAppend      *DrainAppendJob
-	DrainRemove      *DrainRemoveJob
-	ResolveVoice     *ResolveVoiceJob
-	Upload           *UploadJob
+	// StoredCh, when non-nil on a JobInbound, receives the durable-store result
+	// as soon as accept finishes storing the message (before debounce or
+	// downstream delivery), or errWorkerStopped if the worker exits before
+	// storing it.
+	StoredCh     chan<- error
+	Outbound     *OutboundJob
+	Fetch        *FetchJob
+	Consume      *ConsumeJob
+	Backlog      *BacklogJob
+	DrainPeek    *DrainPeekJob
+	DrainAppend  *DrainAppendJob
+	DrainRemove  *DrainRemoveJob
+	ResolveVoice *ResolveVoiceJob
+	Upload       *UploadJob
 }
 
 type ResolveVoiceJob struct {
@@ -497,6 +503,9 @@ func (w *RouteWorker) run(ctx context.Context) {
 	}
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -562,6 +571,7 @@ func (w *RouteWorker) run(ctx context.Context) {
 
 			case JobInbound:
 				if job.Inbound == nil {
+					answerStored(job.StoredCh, workerErr("nil inbound"))
 					break
 				}
 				// CB-1: a synthesized channel EVENT (poll_result / reaction /
@@ -573,9 +583,14 @@ func (w *RouteWorker) run(ctx context.Context) {
 				if job.Inbound.IsEvent() {
 					flushDeb()
 					w.flushEvent(ctx, job.Inbound)
+					answerStored(job.StoredCh, nil)
 					break
 				}
-				w.accept(accepted(job), w.resender())
+				err := w.acceptItem(accepted(job), w.resender(), job.StoredCh != nil)
+				answerStored(job.StoredCh, err)
+				if err != nil {
+					break
+				}
 				isLoneVoice := len(w.batch) == 1 && len(w.batch[0].voices) > 0
 				if w.debounceWindow() <= 0 || len(w.batch) >= w.debounceMaxMessages() || isLoneVoice {
 					flushDeb()
@@ -696,26 +711,54 @@ func (w *RouteWorker) endIdle() bool {
 // worker, after a stop for the next broker: receipts and attempts would find this
 // one gone. isLeft says that there is some. receipts still count there: the
 // broker keeps the attempts.
+type droppedInbound struct {
+	item     inboundOccurrence
+	storedCh chan<- error
+}
+
+func answerStored(ch chan<- error, err error) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- err:
+	default:
+	}
+}
+
+func answerStoredStopped(ch chan<- error) {
+	answerStored(ch, fmt.Errorf("%w: %v", channel.ErrEmitBusy, errWorkerStopped))
+}
+
 func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
 	dropped, receipts := w.drainOnShutdown()
 	if w.broker == nil {
+		for _, d := range dropped {
+			answerStoredStopped(d.storedCh)
+		}
 		return false, nil
 	}
 	isSentAgain := false // after a stop, Telegram also sends what came behind a message that was given back
-	for _, item := range dropped {
+	for _, d := range dropped {
+		item := d.item
 		if item.IsEvent() {
 			if isSentAgain {
+				answerStoredStopped(d.storedCh)
 				continue
 			}
 			if err := w.storeEvent(item.Inbound, eventMessage(item.Inbound)); err != nil {
 				w.noteEventStorageFailure(item.Inbound, err)
+				answerStored(d.storedCh, err)
 			} else {
 				isLeft = true
+				answerStored(d.storedCh, nil)
 			}
 		} else if resender := w.resender(); resender == "" {
-			w.accept(item, resender)
+			err := w.acceptItem(item, resender, d.storedCh != nil)
+			answerStored(d.storedCh, err)
 		} else {
 			w.markPersistFailed(item.Inbound)
+			answerStoredStopped(d.storedCh)
 			isSentAgain = w.broker.Workers.ctx.Err() != nil
 		}
 	}
@@ -742,7 +785,7 @@ func (w *RouteWorker) shutdown() (isLeft bool, receipts []Job) {
 // Idempotent: setting w.stopped when already set is a no-op, but the drain ALWAYS
 // runs — a job can slip into the queue between Stop()'s set and run()'s exit (or a
 // direct shutdown() call after Stop), and that job must still be drained.
-func (w *RouteWorker) drainOnShutdown() (dropped []inboundOccurrence, receipts []Job) {
+func (w *RouteWorker) drainOnShutdown() (dropped []droppedInbound, receipts []Job) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopped = true
@@ -764,7 +807,9 @@ func (w *RouteWorker) drainOnShutdown() (dropped []inboundOccurrence, receipts [
 				// in dispatchUpdate), so they need no recovery.
 				// But a tap for the agent can be stored, and nobody taps twice.
 				if job.Inbound != nil && (!job.Inbound.IsEvent() || isAgentTap(job.Inbound)) {
-					dropped = append(dropped, accepted(job))
+					dropped = append(dropped, droppedInbound{item: accepted(job), storedCh: job.StoredCh})
+				} else {
+					answerStoredStopped(job.StoredCh)
 				}
 			case JobAttemptResult:
 				receipts = append(receipts, job)

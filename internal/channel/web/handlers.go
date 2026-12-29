@@ -524,9 +524,16 @@ func (c *Channel) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := clientMessageKey{sessionID: viewer.id, clientID: body.ClientID}
-	messageID, status, err := c.acceptInbound(c.webChatInbound(), key, viewer.sender, body.Text)
+	messageID, status, err := c.acceptInbound(r.Context(), c.webChatInbound(), key, viewer.sender, body.Text)
 	if errors.Is(err, errClientIDConflict) {
 		writeJSONError(w, status, err.Error())
+		return
+	}
+	if err != nil {
+		if c.host != nil {
+			c.host.Logf("web: message storage failed: %v", err)
+		}
+		writeJSONError(w, http.StatusInternalServerError, "could not save message")
 		return
 	}
 	if status == http.StatusForbidden {
@@ -701,8 +708,10 @@ func decodeJSONLimit(w http.ResponseWriter, r *http.Request, target any, limit i
 	return nil
 }
 
+const postDeadlineTimeout = 15 * time.Second
+
 func (c *Channel) postDeadline(w http.ResponseWriter, r *http.Request) {
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(postDeadlineTimeout)
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(deadline)
 	_ = controller.SetWriteDeadline(deadline)

@@ -106,7 +106,7 @@ func (c *Channel) handleBoardAct(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messageID, status, err := c.acceptInbound(route, key, viewer.sender, string(content))
+	messageID, status, err := c.acceptInbound(r.Context(), route, key, viewer.sender, string(content))
 	c.board.refreshWaiting(number)
 	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }
@@ -239,7 +239,7 @@ func (c *Channel) handleBoardVoice(w http.ResponseWriter, r *http.Request) {
 	var messageID int64
 	var status int
 	if act.Unsent != "" {
-		messageID, status, err = c.acceptInbound(route, key, viewer.sender, act.voiceFields())
+		messageID, status, err = c.acceptInbound(r.Context(), route, key, viewer.sender, act.voiceFields())
 	} else {
 		messageID, status, err = c.acceptVoice(r.Context(), route, key, viewer.sender, mediaType, act.voiceFields(), body,
 			func(inbound *c3types.Inbound, _ float64) { route.echo(inbound, act.ClientID) })
@@ -300,7 +300,7 @@ func (c *Channel) handleBoardFile(w http.ResponseWriter, r *http.Request) {
 		err = route.checkOpen()
 	}
 	if err == nil {
-		messageID, status, err = c.acceptInbound(route, key, viewer.sender, act.fileFields())
+		messageID, status, err = c.acceptInbound(r.Context(), route, key, viewer.sender, act.fileFields())
 	}
 	c.board.refreshWaiting(number)
 	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
@@ -340,29 +340,110 @@ func (c *Channel) handleUploadedFile(w http.ResponseWriter, r *http.Request, nam
 		return
 	}
 	act.Extension = "" // download_attachment knows it by the id alone
-	c.uploads.actMu.Lock()
-	defer c.uploads.actMu.Unlock()
-	mark := fmt.Sprintf("%x", textHash(act.ClientID+"\n"+act.fileFields()))
-	item, messageID, err := c.uploads.claim(act.FileID, boardUploadRoute(number), mark)
+	fields := act.fileFields()
+	mark := fmt.Sprintf("%x", textHash(act.ClientID+"\n"+fields))
+	key := clientMessageKey{scope: name, sessionID: viewer.id, clientID: act.ClientID}
+	fileID := act.FileID
+	// Hold uploads.actMu only for fast local claim + admit + pending setup and
+	// settle, never across broker waits. A second act targeting the same fileID
+	// waits on that file's in-flight channel (bounded by emitWaitTimeout) so it
+	// sees the settled outcome without blocking acts for other files or boards.
+	var item uploadItem
+	var messageID int64
+	var waitCtx context.Context
+	var cancelWait context.CancelFunc
+	for {
+		c.uploads.actMu.Lock()
+		if pendingID, pending := c.lookupPendingClientMessage(c.boardClientMessages, key, "", textHash(fields), c.now()); pending != nil {
+			c.uploads.actMu.Unlock()
+			if cancelWait != nil {
+				cancelWait()
+			}
+			emitCtx, cancel := withEmitWaitTimeout(r.Context())
+			defer cancel()
+			messageID, status, err := c.waitPending(emitCtx, pendingID, pending)
+			c.board.refreshWaiting(number)
+			c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
+			return
+		}
+		if waitCh := c.uploads.inFlight[fileID]; waitCh != nil {
+			c.uploads.actMu.Unlock()
+			if waitCtx == nil {
+				waitCtx, cancelWait = withEmitWaitTimeout(r.Context())
+			}
+			select {
+			case <-waitCh:
+				continue
+			case <-waitCtx.Done():
+				cancelWait()
+				c.writeActOutcome(w, name, act.Op, act.Part, 0, http.StatusServiceUnavailable, nil)
+				return
+			}
+		}
+		item, messageID, err = c.uploads.claim(fileID, boardUploadRoute(number), mark)
+		break
+	}
+	if cancelWait != nil {
+		cancelWait()
+	}
 	if err != nil {
+		c.uploads.actMu.Unlock()
 		refuse(err)
 		return
 	}
 	if messageID != 0 { // told already
+		c.uploads.actMu.Unlock()
 		c.writeActOutcome(w, name, act.Op, act.Part, messageID, http.StatusAccepted, nil)
 		return
 	}
-	acceptedID := int64(0)
-	defer func() { c.uploads.settle(act.FileID, acceptedID) }()
 	act.Size = item.Size
+	now := c.now()
 	route, key, _, ok := c.admitAct(w, name, viewer, act)
 	if !ok {
+		c.uploads.settle(fileID, 0)
+		c.uploads.actMu.Unlock()
 		return
 	}
-	messageID, status, err := c.acceptInbound(route, key, viewer.sender, act.fileFields())
-	if err == nil && status == http.StatusAccepted {
-		acceptedID = messageID
+	attempt := c.beginClientMessage(route.records, key, "", textHash(fields), now, route.nextID)
+	if !attempt.owner && attempt.pending == nil {
+		if attempt.status == http.StatusAccepted {
+			c.uploads.settle(fileID, attempt.messageID)
+		} else {
+			c.uploads.settle(fileID, 0)
+		}
+		c.uploads.actMu.Unlock()
+		c.board.refreshWaiting(number)
+		c.writeActOutcome(w, name, act.Op, act.Part, attempt.messageID, attempt.status, attempt.err)
+		return
 	}
+	if !attempt.owner {
+		c.uploads.actMu.Unlock()
+		emitCtx, cancel := withEmitWaitTimeout(r.Context())
+		defer cancel()
+		messageID, status, err := c.waitPending(emitCtx, attempt.messageID, attempt.pending)
+		c.board.refreshWaiting(number)
+		c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
+		return
+	}
+	inFlightDone := c.uploads.markActInFlightLocked(fileID)
+	baseEcho := route.echo
+	route.echo = func(inbound *c3types.Inbound, clientID string) {
+		baseEcho(inbound, clientID)
+		c.uploads.actMu.Lock()
+		c.uploads.settle(fileID, inbound.MessageID)
+		c.uploads.clearActInFlightLocked(fileID, inFlightDone)
+		c.uploads.actMu.Unlock()
+	}
+	route.runFailed = func(resetPending func()) {
+		c.uploads.actMu.Lock()
+		c.uploads.settle(fileID, 0)
+		resetPending()
+		c.uploads.clearActInFlightLocked(fileID, inFlightDone)
+		c.uploads.actMu.Unlock()
+	}
+	c.uploads.actMu.Unlock()
+
+	messageID, status, err := c.runInboundAttempt(r.Context(), route, key, viewer.sender, fields, now, attempt)
 	c.board.refreshWaiting(number)
 	c.writeActOutcome(w, name, act.Op, act.Part, messageID, status, err)
 }

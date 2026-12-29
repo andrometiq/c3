@@ -39,9 +39,9 @@ them; other CLIs learn the main rule (a choice goes through `c3.chat`) from the 
   and lets go of it with `detach target=board:<name>`. `web` always means the web chat; a bare
   `board` with two boards held fails closed.
 - While the session is gone, the owner's actions queue and the status circle's panel says how many wait. Resume
-  and broker restart restore the board from the session's record (30 days, with
-  `auto_attach_on_resume` on, the default); else its session re-holds it with `attach`. An
-  in-place conversation switch leaves it waiting for its own conversation.
+  and broker restart restore the board from the session's record (30 days; always for persistent T3 threads, and
+  for standalone CLI sessions with `auto_attach_on_resume` on, the default); else its session re-holds it with
+  `attach`. An in-place conversation switch leaves it waiting for its own conversation.
 - **Make read-only** in the status panel ("This makes the board read-only for good.") does that: C3
   releases the route, drops it from the session's record and tells the session; later actions get
   409.

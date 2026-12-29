@@ -550,13 +550,17 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	// lacks: a replay never carries a board, so they are not a mismatch.
 	var recorded mappings.SessionAttachment
 	var unheldBoards []RouteKey
-	if routeIdentity != nil && routeIdentity.automatic && !routeIdentity.requireMatch {
+	if routeIdentity != nil && routeIdentity.automatic && !stampedRouteIdentityMismatch {
 		if stub.OutputRoute() != nil {
 			if sa, ok := b.lookupSessionAttachment(stub.sessionFamily(), req.StableSessionID); ok &&
 				sa.Recoverable(time.Now(), SessionAttachmentTTL) {
 				unheld, isMatch := recordedBoardsNotHeld(sa, stub)
-				recordedRouteIdentityMismatch = !isMatch
-				recorded, unheldBoards = sa, unheld
+				if !routeIdentity.requireMatch {
+					recordedRouteIdentityMismatch = !isMatch
+				}
+				if isMatch {
+					recorded, unheldBoards = sa, unheld
+				}
 			}
 		}
 	}
@@ -596,6 +600,12 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 	}
 	resp := ipc.RecoverSessionResp{Op: ipc.OpRecoverSessionResult}
 	b.takeBackFromT3(stub, len(stub.Routes()) == 0 && !stub.ExplicitlyDetached() && b.Mappings().AutoAttachOnResumeEnabled())
+	// auto_attach_on_resume: false disables automatic re-attach for standalone
+	// CLI sessions on resume, not for T3 threads. A T3 thread (stub.Thread != "")
+	// is a persistent daemon-managed thread whose chats are explicitly attached
+	// in C3, and the T3 adapter relies on recover_session after a broker or
+	// adapter restart to reclaim those recorded routes.
+	autoRecover := stub.Thread != "" || b.Mappings().AutoAttachOnResumeEnabled()
 	if len(stub.Routes()) > 0 {
 		// Attach-first: a fresh session already claimed routes before this recover
 		// op arrived. Record the set under the stable id so a
@@ -604,11 +614,11 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 		//
 		// The one re-claim here: after a broker restart the adapter replays its
 		// topic but never a board, so the record's boards are missing from an
-		// otherwise matching set. With the gate on they are recovered beside the
-		// replayed claims, quietly (the session held them before the restart);
-		// either way the record keeps the ones still not held.
+		// otherwise matching set. With the gate on (or for a T3 thread) they are
+		// recovered beside the replayed claims, quietly (the session held them
+		// before the restart); either way the record keeps the ones still not held.
 		if len(unheldBoards) > 0 {
-			if b.Mappings().AutoAttachOnResumeEnabled() {
+			if autoRecover {
 				b.reclaimRecordedBoards(stub, recorded, unheldBoards)
 			}
 			b.recordCurrentRoutesKeepingBoards(stub, recorded)
@@ -641,7 +651,7 @@ func (b *Broker) handleRecoverSession(conn *ipc.Conn, stub *Stub, raw []byte, ro
 			_ = b.SaveMappings()
 		}
 		log.Printf("recover: REFUSED session=%s — this connection was explicitly detached before its id was known; identity recorded, route NOT restored, attachment tombstoned", req.StableSessionID)
-	} else if !b.Mappings().AutoAttachOnResumeEnabled() {
+	} else if !autoRecover {
 		// Gate (default ON post-redesign — nil ⇒ enabled; only an explicit
 		// "auto_attach_on_resume": false disables it): the stable id is recorded
 		// above via SetStableSessionID (so a later SIGHUP-enable / attach still

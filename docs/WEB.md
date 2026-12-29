@@ -298,15 +298,19 @@ asynchronous recorder and database work.
 On a physical keyboard, Enter sends and Shift+Enter inserts a line break; on
 touch devices Enter keeps inserting a newline and the **Send** button sends.
 
-Browser input is accepted synchronously by `POST /send`. A `202` means “sent”:
-the broker accepted it onto the route worker queue, not that it is already on
-disk. A broker crash in the short interval before the worker appends can lose
-it. A `503` leaves the same browser message in retry state; retries reuse the
-same `client_id` and message id so accepted input is not emitted twice. A voice
-note that C3 couldn't take through a fault of its own (any other `5xx`: no
-ffmpeg, a full disk) becomes the draft, with **Resend draft**; when it can't,
-because it is a part of a longer recording or another draft is waiting, it is
-retried like a `503`.
+Browser input is accepted synchronously by `POST /send`. A `202` means “sent”
+and durably stored: the route worker has appended the message to the broker's
+on-disk inbound queue (without waiting for debounce or downstream adapter
+delivery). When durable storage fails (disk error or disabled queue), the
+endpoint returns `500` with an error instead of accepting or echoing the
+message, leaving the `client_id` retryable. A `503` (`Retry-After: 2`, on
+worker saturation, shutdown, or wait timeout strictly shorter than the HTTP
+write deadline) leaves the same browser message in retry state; retries reuse
+the same `client_id` and message id and join any already-enqueued store so
+input is not emitted twice. A voice note that C3 couldn't take through a fault
+of its own (any other `5xx`: no ffmpeg, a full disk) becomes the draft, with
+**Resend draft**; when it can't, because it is a part of a longer recording or
+another draft is waiting, it is retried like a `503`.
 
 Replies use SSE with a 20-second heartbeat. The browser reconnects and replays
 the last 200 sequenced conversation events: agent replies and edits plus

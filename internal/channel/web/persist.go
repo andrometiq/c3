@@ -210,9 +210,11 @@ func (c *Channel) loadSessions(path string, logger stateLogger) (bool, error) {
 			status = http.StatusForbidden
 		}
 		key := clientMessageKey{sessionID: saved.Session, clientID: saved.ClientID}
-		clientMessages[key] = &clientMessage{
-			messageID: saved.MessageID, textHash: hash, kind: saved.Kind, status: status, created: saved.At,
+		msg := &clientMessage{
+			messageID: saved.MessageID, textHash: hash, kind: saved.Kind, created: saved.At,
 		}
+		msg.status.Store(int32(status))
+		clientMessages[key] = msg
 	}
 
 	c.authMu.Lock()
@@ -465,11 +467,15 @@ func (c *Channel) saveSessionsLocked(ahead int64) error {
 		if _, isSession := touches[key.sessionID]; !isSession {
 			continue // a front viewer's ids, or a gone session's, are not reloadable
 		}
-		record.mu.Lock()
+		// Read atomic status without taking record.mu: messageID, textHash, kind,
+		// and created are immutable after insertion into clientMessages, and
+		// avoiding record.mu here prevents lock inversion with SendReply while
+		// acceptInbound/acceptVoice waits for durable broker persistence.
+		status := int(record.status.Load())
 		outcome := ""
-		if record.status == http.StatusAccepted {
+		if status == http.StatusAccepted {
 			outcome = "accepted"
-		} else if record.status == http.StatusForbidden {
+		} else if status == http.StatusForbidden {
 			outcome = "forbidden"
 		}
 		if outcome != "" {
@@ -478,7 +484,6 @@ func (c *Channel) saveSessionsLocked(ahead int64) error {
 				TextSHA256: hex.EncodeToString(record.textHash[:]), Kind: record.kind, Outcome: outcome, At: record.created,
 			})
 		}
-		record.mu.Unlock()
 	}
 	c.clientMu.Unlock()
 	sort.Slice(stored.ClientMessages, func(i, j int) bool {

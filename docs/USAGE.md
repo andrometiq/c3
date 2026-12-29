@@ -757,7 +757,9 @@ This release changes how a session binds to a topic. Three user-visible changes:
   silently re-attaches it to its **own** last topic (keyed on the session id, so
   it only ever re-claims your own route — never a neighbour's). Previously this
   was off unless you opted in. To opt **out**, set `"auto_attach_on_resume": false`
-  in `mappings.json`.
+  in `mappings.json`. This setting applies to standalone CLI sessions; persistent
+  T3 threads still reclaim their explicitly attached topics and boards across
+  broker or adapter restarts unless explicitly detached.
 - **A bare `attach` shows a picker instead of guessing from cwd.** A first-time
   session (one with no remembered topic) now gets a friendly ranked picker and
   chooses explicitly, rather than silently claiming whatever the cwd mapping

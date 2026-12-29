@@ -172,8 +172,25 @@ type uploadStore struct {
 	writers   map[string]*uploadWriter
 	isStopped bool
 
-	actMu   sync.Mutex // held from a board act's claim to its outcome, so one file never goes to two
-	fetchMu sync.Mutex // one fetch at a time; a move across disks is slow, so mu isn't held
+	actMu    sync.Mutex               // serializes per-file claim/admit/pending setup and settle; never held across broker waits
+	inFlight map[string]chan struct{} // fileID -> closed when the active act on fileID settles; guarded by actMu
+	fetchMu  sync.Mutex               // one fetch at a time; a move across disks is slow, so mu isn't held
+}
+
+func (s *uploadStore) markActInFlightLocked(fileID string) chan struct{} {
+	if s.inFlight == nil {
+		s.inFlight = make(map[string]chan struct{})
+	}
+	done := make(chan struct{})
+	s.inFlight[fileID] = done
+	return done
+}
+
+func (s *uploadStore) clearActInFlightLocked(fileID string, done chan struct{}) {
+	if s.inFlight != nil && s.inFlight[fileID] == done {
+		delete(s.inFlight, fileID)
+		close(done)
+	}
 }
 
 // openUploadStore reads the state. An unreadable state is an error, never an

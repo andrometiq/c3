@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
+	"github.com/Andrometiq/c3/internal/mappings"
 )
 
 // connectThread says hello as one thread of this test's own process, so every
@@ -340,5 +342,278 @@ func TestThreads_AlertsAreLimitedPerThread(t *testing.T) {
 	}
 	if b.allowSessionAlert(one, "auth_failed", now) {
 		t.Error("the limit no longer holds within a thread")
+	}
+}
+
+// TestThreads_RecoverWithAutoAttachOnResumeFalse proves that setting
+// auto_attach_on_resume: false disables automatic re-attach for standalone CLI
+// sessions while still letting persistent T3 threads reclaim their attached
+// topic (and multi-route set) after a broker or adapter restart — without
+// bypassing explicit detach tombstones.
+func TestThreads_RecoverWithAutoAttachOnResumeFalse(t *testing.T) {
+	mf := mfWithTelegram()
+	mf.AutoAttachOnResume = boolPtr(false)
+	telegramConfig := mf.Channels["telegram"]
+	telegramConfig.MasterUserID = 42
+	mf.Channels["telegram"] = telegramConfig
+	mf.Channels["web"] = mappings.ChannelConfig{Listen: "127.0.0.1:8371"}
+	mf.Allowlist = &mappings.Allowlist{Users: []int64{42}}
+	ch := &fakeChannel{}
+	b := brokerWithChannel(t, mf, ch)
+	defer b.Shutdown()
+	webCh := &webFakeChannel{fakeChannel: &fakeChannel{}, link: "https://device.example/auth#test-token"}
+	b.chMu.Lock()
+	b.channels["web"] = &channelRegistration{Channel: webCh}
+	b.chMu.Unlock()
+
+	c3Topic := RouteKey{Channel: "telegram", ChatID: -100, TopicID: 281, HasTopic: true}
+	featureX := RouteKey{Channel: "telegram", ChatID: -200, TopicID: 412, HasTopic: true}
+	webRoute := RouteKey{Channel: "web", ChatID: 42}
+
+	// 1. Attach a T3 thread to a topic + web chat, and a standalone CLI session to another topic.
+	threadPeer := connectThread(t, b, "thread-1")
+	recoverThread(t, threadPeer, "thread-1")
+	if got := attachThread(t, threadPeer, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("thread attach topic: %+v", got)
+	}
+	if got := attachThread(t, threadPeer, ipc.AttachReq{Expr: "web", Add: true}); !got.OK {
+		t.Fatalf("thread attach +web: %+v", got)
+	}
+
+	cliPeer, cliDone := peerPair(t, b)
+	helloAck(t, cliPeer, "/work")
+	if err := cliPeer.WriteJSON(ipc.RecoverSessionReq{Op: ipc.OpRecoverSession, StableSessionID: "cli-sess-1", CWD: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	readOp(t, cliPeer, ipc.OpRecoverSessionResult)
+	if got := attachThread(t, cliPeer, ipc.AttachReq{TopicID: &featureX.TopicID, Group: "work"}); !got.OK {
+		t.Fatalf("cli attach topic: %+v", got)
+	}
+	cliDone()
+
+	// Simulate broker/adapter restart: drop live claims while preserving mappings.
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+
+	// 2. T3 thread reconnects with auto_attach_on_resume: false -> MUST recover both routes.
+	reconnected := connectThread(t, b, "thread-1")
+	threadResp := recoverThread(t, reconnected, "thread-1")
+	if !threadResp.Recovered {
+		t.Fatalf("T3 thread lost its topic with auto_attach_on_resume=false: %+v", threadResp)
+	}
+	if len(threadResp.Routes) != 2 {
+		t.Fatalf("T3 thread recovered %d routes (%+v), want 2 (topic + web)", len(threadResp.Routes), threadResp.Routes)
+	}
+	if got := holderThread(t, b, c3Topic); got != "thread-1" {
+		t.Fatalf("topic c3 held by %q, want thread-1", got)
+	}
+	if got := holderThread(t, b, webRoute); got != "thread-1" {
+		t.Fatalf("web route held by %q, want thread-1", got)
+	}
+
+	// 3. Standalone CLI session resumes with auto_attach_on_resume: false -> MUST NOT auto-attach.
+	_, cliDone2, cliResp := recoverViaPeer(t, b, "/work", "cli-sess-1")
+	defer cliDone2()
+	if cliResp.Recovered {
+		t.Fatalf("standalone CLI session auto-attached despite auto_attach_on_resume=false: %+v", cliResp)
+	}
+	if _, held := b.Routes.Holder(featureX); held {
+		t.Fatal("standalone CLI topic was claimed despite auto_attach_on_resume=false")
+	}
+
+	// 4. Explicit detach (release) on the T3 thread still tombstones it so a later recover does NOT restore it.
+	if err := reconnected.WriteJSON(ipc.ReleaseReq{Op: ipc.OpRelease}); err != nil {
+		t.Fatal(err)
+	}
+	// Fence on the same connection: bare OpRelease sends no reply frame, and
+	// this also proves the connection's own detach barrier holds.
+	if sameConn := recoverThread(t, reconnected, "thread-1"); sameConn.Recovered || len(sameConn.Routes) != 0 {
+		t.Fatalf("detached T3 connection recovered routes: %+v", sameConn)
+	}
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+	afterDetach := recoverThread(t, connectThread(t, b, "thread-1"), "thread-1")
+	if afterDetach.Recovered || len(afterDetach.Routes) != 0 {
+		t.Fatalf("explicitly detached T3 thread recovered routes: %+v", afterDetach)
+	}
+	if _, held := b.Routes.Holder(c3Topic); held {
+		t.Fatal("topic c3 was reclaimed after explicit T3 thread detach")
+	}
+
+	time.Sleep(50 * time.Millisecond)
+	for _, sent := range ch.sendRepliesSnapshot() {
+		if strings.Contains(sent.Text, "Resumed") {
+			t.Errorf("T3 thread recovery posted unexpected Telegram welcome: %q", sent.Text)
+		}
+	}
+}
+
+// TestThreads_RecoverRefusedWithNoticeWhenHeldByLiveSessionAndAutoAttachFalse
+// proves that with auto_attach_on_resume: false, a T3 thread attempting to
+// recover a topic currently held by another live session is refused with an
+// explanatory notice and never steals the route.
+func TestThreads_RecoverRefusedWithNoticeWhenHeldByLiveSessionAndAutoAttachFalse(t *testing.T) {
+	mf := mfWithTelegram()
+	mf.AutoAttachOnResume = boolPtr(false)
+	b := brokerWithChannel(t, mf, &fakeChannel{})
+	defer b.Shutdown()
+	c3Topic := RouteKey{Channel: "telegram", ChatID: -100, TopicID: 281, HasTopic: true}
+
+	// Record thread-1 on topic c3, then drop its live claims (simulating restart).
+	threadOne := connectThread(t, b, "thread-1")
+	recoverThread(t, threadOne, "thread-1")
+	if got := attachThread(t, threadOne, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("thread-1 attach c3: %+v", got)
+	}
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+
+	// Another live session (thread-2) takes topic c3 while thread-1 is away.
+	threadTwo := connectThread(t, b, "thread-2")
+	if got := attachThread(t, threadTwo, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("thread-2 attach c3: %+v", got)
+	}
+
+	// thread-1 reconnects and recovers: must be refused with a notice and must not steal.
+	reconnected := connectThread(t, b, "thread-1")
+	resp := recoverThread(t, reconnected, "thread-1")
+	if resp.Recovered || len(resp.Routes) != 0 {
+		t.Fatalf("thread-1 stole held topic on recover: %+v", resp)
+	}
+	if !strings.Contains(resp.Notice, "another live session") {
+		t.Fatalf("expected live-holder notice on refused T3 recovery, got %q", resp.Notice)
+	}
+	if got := holderThread(t, b, c3Topic); got != "thread-2" {
+		t.Fatalf("topic c3 holder changed to %q, want thread-2", got)
+	}
+}
+
+// TestThreads_BoardReclaimWithAutoAttachOnResumeFalse verifies board re-claim
+// behavior with auto_attach_on_resume: false for both T3 threads and standalone
+// CLI sessions across replay-then-recover and direct recover.
+func TestThreads_BoardReclaimWithAutoAttachOnResumeFalse(t *testing.T) {
+	b, _, _, boards := newBoardBroker(t)
+	b.mutateMappings(func(mf *mappings.MappingsFile) {
+		mf.AutoAttachOnResume = boolPtr(false)
+	})
+
+	c3Topic := RouteKey{Channel: "telegram", ChatID: -100, TopicID: 281, HasTopic: true}
+	featureX := RouteKey{Channel: "telegram", ChatID: -200, TopicID: 412, HasTopic: true}
+
+	// 1. T3 thread holds topic c3 + its own board "t3-plan".
+	threadBoard := boards.mustCreate(t, "t3-plan", channel.BoardOwner{CLI: (&Stub{CLI: "t3", Thread: "thread-b1"}).sessionFamily(), SessionID: "thread-b1", CWD: "/work"})
+	threadBoardRoute := RouteKey{Channel: channel.BoardChannelName, ChatID: threadBoard.Number}
+
+	threadPeer := connectThread(t, b, "thread-b1")
+	recoverThread(t, threadPeer, "thread-b1")
+	if got := attachThread(t, threadPeer, ipc.AttachReq{Name: "c3"}); !got.OK {
+		t.Fatalf("thread attach c3: %+v", got)
+	}
+	if got := attachThread(t, threadPeer, ipc.AttachReq{Expr: "+board:t3-plan"}); !got.OK {
+		t.Fatalf("thread attach board: %+v", got)
+	}
+
+	// 2. Standalone CLI session holds topic feature-x + its own board "cli-plan".
+	cliBoard := boards.mustCreate(t, "cli-plan", channel.BoardOwner{CLI: "claude", SessionID: "cli-b1", CWD: "/work"})
+	cliBoardRoute := RouteKey{Channel: channel.BoardChannelName, ChatID: cliBoard.Number}
+
+	cliPeer, _, cliDone := connectSession(t, b, os.Getpid()+1001, "/work", "cli-b1")
+	if got := attachThread(t, cliPeer, ipc.AttachReq{TopicID: &featureX.TopicID, Group: "work"}); !got.OK {
+		t.Fatalf("cli attach topic: %+v", got)
+	}
+	if got := attachThread(t, cliPeer, ipc.AttachReq{Expr: "+board:cli-plan"}); !got.OK {
+		t.Fatalf("cli attach board: %+v", got)
+	}
+	cliDone()
+
+	// Drop all live claims to simulate a broker restart.
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+
+	// 3. Replay-then-recover for T3 thread: replays topic c3, then recover_session
+	// must re-claim board "t3-plan" even with auto_attach_on_resume: false.
+	threadReplay := connectThread(t, b, "thread-b1")
+	if got := attachThread(t, threadReplay, ipc.AttachReq{Name: "c3", Replay: true}); !got.OK {
+		t.Fatalf("thread replay attach c3: %+v", got)
+	}
+	threadResp := recoverThread(t, threadReplay, "thread-b1")
+	if len(threadResp.Routes) != 2 {
+		t.Fatalf("T3 thread after replay+recover holds %d routes (%+v), want 2 (topic + board)", len(threadResp.Routes), threadResp.Routes)
+	}
+	if got := holderThread(t, b, c3Topic); got != "thread-b1" {
+		t.Fatalf("topic c3 held by %q, want thread-b1", got)
+	}
+	if got := holderThread(t, b, threadBoardRoute); got != "thread-b1" {
+		t.Fatalf("board t3-plan held by %q, want thread-b1", got)
+	}
+
+	// 4. Replay-then-recover for standalone CLI session: replays topic feature-x,
+	// then recover_session must NOT re-claim board "cli-plan" because
+	// auto_attach_on_resume is false (while keeping the board in its record).
+	cliReplay, cliReplayDone := peerPair(t, b)
+	t.Cleanup(cliReplayDone)
+	if err := cliReplay.WriteJSON(ipc.HelloMsg{Build: "test", Op: ipc.OpHello, CLI: "claude", PID: os.Getpid() + 1002, CWD: "/work"}); err != nil {
+		t.Fatal(err)
+	}
+	readOp(t, cliReplay, ipc.OpHelloAck)
+	if got := attachThread(t, cliReplay, ipc.AttachReq{TopicID: &featureX.TopicID, Group: "work", Replay: true}); !got.OK {
+		t.Fatalf("cli replay attach topic: %+v", got)
+	}
+	cliResp := recoverThread(t, cliReplay, "cli-b1")
+	if len(cliResp.Routes) != 1 {
+		t.Fatalf("standalone CLI after replay+recover holds %d routes (%+v), want 1 (board must not auto-reclaim)", len(cliResp.Routes), cliResp.Routes)
+	}
+	if _, held := b.Routes.Holder(cliBoardRoute); held {
+		t.Fatal("standalone CLI board was auto-reclaimed despite auto_attach_on_resume=false")
+	}
+	sa, ok := b.Mappings().LookupSessionAttachment("claude", "cli-b1")
+	if !ok || len(sa.Routes) != 2 {
+		t.Fatalf("standalone CLI record lost its unheld board: ok=%v sa=%+v", ok, sa)
+	}
+
+	// 5. Multi-route replay (topic + web + board): replaying topic then web
+	// must NOT overwrite the recorded board before recover_session reclaims it.
+	if got := attachThread(t, threadReplay, ipc.AttachReq{Expr: "+web"}); !got.OK {
+		t.Fatalf("thread attach +web: %+v", got)
+	}
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+	threadMultiReplay := connectThread(t, b, "thread-b1")
+	if got := attachThread(t, threadMultiReplay, ipc.AttachReq{Name: "c3", Replay: true}); !got.OK {
+		t.Fatalf("thread multi replay attach c3: %+v", got)
+	}
+	if got := attachThread(t, threadMultiReplay, ipc.AttachReq{Expr: "+web", Replay: true}); !got.OK {
+		t.Fatalf("thread multi replay attach +web: %+v", got)
+	}
+	multiResp := recoverThread(t, threadMultiReplay, "thread-b1")
+	if len(multiResp.Routes) != 3 {
+		t.Fatalf("T3 thread after topic+web replay+recover holds %d routes (%+v), want 3 (topic + web + board)", len(multiResp.Routes), multiResp.Routes)
+	}
+	if got := holderThread(t, b, threadBoardRoute); got != "thread-b1" {
+		t.Fatalf("board t3-plan after multi-route replay held by %q, want thread-b1", got)
+	}
+
+	// 6. Direct recover (no replay) for T3 thread also recovers all routes.
+	for _, s := range b.Stubs.Snapshot() {
+		b.Routes.ReleaseAllByConnID(s.ConnID)
+		b.Stubs.Unregister(s.ConnID)
+	}
+	threadDirect := connectThread(t, b, "thread-b1")
+	directResp := recoverThread(t, threadDirect, "thread-b1")
+	if !directResp.Recovered || len(directResp.Routes) != 3 {
+		t.Fatalf("T3 thread direct recover failed to reclaim topic + web + board: %+v", directResp)
+	}
+	if got := holderThread(t, b, threadBoardRoute); got != "thread-b1" {
+		t.Fatalf("board t3-plan after direct recover held by %q, want thread-b1", got)
 	}
 }

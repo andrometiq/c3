@@ -481,7 +481,7 @@ Semantics that are not obvious:
 The broker takes one of these branches, silently:
 
 - **Stub already attached** → it records the current routes under the stable id for a future resume. No re-claim; `recovered` stays `false`.
-- **Explicit detach/tombstone, auto-attach disabled, expired or missing record, missing board, or route held by another live session** → no claim and `recovered:false`; when the broker knows why a saved route was skipped (another live session holds it, board is gone, record too old, or auto-attach disabled), `notice` carries one short sentence for the adapter to show.
+- **Explicit detach/tombstone, auto-attach disabled (for standalone CLI sessions), expired or missing record, missing board, or route held by another live session** → no claim and `recovered:false`; when the broker knows why a saved route was skipped (another live session holds it, board is gone, record too old, or auto-attach disabled), `notice` carries one short sentence for the adapter to show. Note that `auto_attach_on_resume: false` applies only to standalone CLI sessions and does not drop persistent T3 threads' (`hello.thread != ""`) explicitly attached topics or boards (explicit detach tombstones and live-holder collision checks still apply to T3 threads).
 - **Eligible remembered route is free (or already belongs to this logical session)** → claim it and return `recovered:true`.
 
 An empty `err` with `recovered:false` is therefore an ordinary non-recovery outcome, not a transport failure.
