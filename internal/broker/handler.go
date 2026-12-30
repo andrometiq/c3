@@ -239,6 +239,10 @@ func (b *Broker) HandleConn(nc net.Conn) {
 	if err := conn.WriteJSON(ack); err != nil {
 		return
 	}
+	if slices.Contains(ack.AcceptedCapabilities, ipc.CapabilityT3Config) {
+		stub.canT3Config.Store(true) // not before: the adapter takes the first frame for the ack
+		b.sendT3Config(stub)
+	}
 
 	if fallback != "" {
 		b.sendUpgradeNotice(stub, fallback)

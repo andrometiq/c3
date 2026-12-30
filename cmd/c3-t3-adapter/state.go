@@ -53,6 +53,13 @@ type threadState struct {
 	RunSheet             map[string]string   `json:",omitempty"` // non-board sheet reply mode ("asked" or "direct"), by run id (or message id until its run starts)
 	DeniedFiles          map[string][]string `json:",omitempty"` // file paths the user denied in a reply approval, by run ("*" denies all)
 
+	TimedOutReq        []string     `json:",omitempty"` // the approvals that C3 declined because nobody answered, newest last
+	PendingTimeoutCont *timeoutCont `json:",omitempty"` // the run after which C3 has the agent go on, because one of them ended it
+	TimeoutContStreak  int          `json:",omitempty"` // how often C3 did so without a sign of the owner between
+	TimeoutContAt      time.Time    `json:",omitzero"`  // when it last did
+	TimeoutContinued   []string     `json:",omitempty"` // the approvals after which it did, newest last
+	Noted              []string     `json:",omitempty"` // messages about a tap, a reaction or a vote, which nobody wrote, by T3's id, newest last
+
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 
 	Access       *access    `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
@@ -317,6 +324,8 @@ type handover struct {
 	Rules      string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
 	SheetReply string `json:",omitempty"` // the SheetReply value this handover carries (preserved across retries)
 	Try        int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
+
+	after *timeoutCont // what timed out, if C3 has the agent go on after it (timeout.go)
 }
 
 func (h handover) command() string { return fmt.Sprintf("c3:cmd:%s:%d", h.ID, h.Try) }

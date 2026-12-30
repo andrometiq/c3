@@ -377,7 +377,9 @@ type PermissionReq struct {
 // was resolved in the CLI. Outcome is "allow" when the transcript tool_result
 // is not an error and "unknown" otherwise. A prompt that waits also ends as
 // "deny", "answered" (in the host, the verdict not known) or "not_run", with a
-// Reason such as "T3 restarted". Fire-and-forget: there is no reply.
+// Reason such as "T3 restarted", or as "timed_out" when its adapter denied it
+// because nobody answered (see CapabilityT3Config), with a Reason such as "Owner
+// unavailable". Fire-and-forget: there is no reply.
 type PermissionSettledMsg struct {
 	Op        Op     `json:"op"` // = OpPermissionSettled
 	RequestID string `json:"request_id"`
@@ -482,6 +484,11 @@ const CapabilityPermSession = "perm_session:1"
 // (agy_allow_commands and agy_allow_read_roots) and sends OpT3HookReply when a
 // T3 Antigravity hook auto-approves c3_t3.reply.
 const CapabilityT3Policy = "t3_policy:1"
+
+// CapabilityT3Config is the hello capability of a T3 thread's connection that
+// takes OpT3Config, and of a broker that sends it and that shows a "timed_out"
+// outcome on PermissionSettledMsg.
+const CapabilityT3Config = "t3_config:1"
 
 // CapabilityTurns is the hello capability of an adapter that says when its
 // session is in a turn, and of a broker that then keeps taps back.

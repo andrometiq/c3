@@ -401,8 +401,12 @@ func (c *conversation) holds(run string, isKind func(t3.Message) bool, seen map[
 
 // isTyped says whether somebody wrote a message in T3 itself.
 func isTyped(message t3.Message) bool {
-	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix) &&
-		!(strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn, whyOwnFile}, message.Text))
+	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, messagePrefix) && !strings.HasPrefix(message.ID, answerPrefix) && !isOurFeedback(message)
+}
+
+// isOurFeedback says whether a message is what C3 said with a decline.
+func isOurFeedback(message t3.Message) bool {
+	return strings.HasPrefix(message.ID, feedbackPrefix) && slices.Contains([]string{whyDenied, whyOvertaken, whyOwn, whyOwnFile, whyTimedOut}, message.Text)
 }
 
 // isForeign says whether a message came from another chat, such as one that the thread had before.
@@ -417,6 +421,9 @@ func (c *conversation) parents(run t3.Run) []string {
 			return []string{asked}
 		}
 		return nil
+	}
+	if isTimeoutCont(run.UserMessageID) {
+		return []string{c.timedOutIn(run.UserMessageID)}
 	}
 	message := c.messages[run.UserMessageID]
 	if parent := cmp.Or(continued(run), message.DelegatedCompletion.ParentRunID, message.Notification.SourceRunID); parent != "" {
@@ -457,18 +464,23 @@ func (c *conversation) wasAnsweredInChat(chat *chatState, run string) bool {
 
 // isPersonal says whether an operator started a run, in the chat or in T3, and not an agent, a schedule or T3.
 // One that a guest's or a page's words went into is theirs: they may be behind anything the agent does in it. One that an
-// answer began after a restart is whose the question was.
+// answer began after a restart is whose the question was, and one in which C3 had the agent go on is whose the last was.
 func (c *conversation) isPersonal(run string) bool {
 	if request, isLate := strings.CutPrefix(c.runs[run].UserMessageID, answerPrefix); isLate {
 		asked := c.askedIn(request)
 		return !c.hasOther[run] && c.runs[asked].Ordinal < c.runs[run].Ordinal && c.isPersonal(asked)
+	}
+	if first := c.runs[run].UserMessageID; isTimeoutCont(first) {
+		before := c.timedOutIn(first)
+		return !c.hasOther[run] && c.runs[before].Ordinal < c.runs[run].Ordinal && c.isPersonal(before)
 	}
 	message, isKnown := c.messages[c.runs[run].UserMessageID]
 	return isKnown && message.CreatedBy == "user" && message.ScheduledTaskID == "" && !c.hasOther[run]
 }
 
 // isOwners says whether an operator began a run, in the chat or in T3, and every message in it is an operator's. It isn't
-// if it goes on with another run, or if C3 doesn't know what began it.
+// if it goes on with another run, or if C3 doesn't know what began it. One in which C3 had the agent go on after an
+// approval timed out has no more rights than the run before it.
 func (c *conversation) isOwners(id string) bool {
 	isTheirs := func(message t3.Message) bool {
 		return message.CreatedBy == "user" && message.ScheduledTaskID == "" && isOwnID(message.ID) && !strings.HasPrefix(message.ID, answerPrefix)
@@ -479,6 +491,10 @@ func (c *conversation) isOwners(id string) bool {
 		}
 	}
 	run := c.runs[id]
+	if isTimeoutCont(run.UserMessageID) {
+		before := c.timedOutIn(run.UserMessageID)
+		return c.runs[before].Ordinal < run.Ordinal && c.isOwners(before)
+	}
 	return continued(run) == "" && isTheirs(c.messages[run.UserMessageID])
 }
 
@@ -1046,6 +1062,13 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 
 // runNeedsDeniedFiles says whether denied-file records for runID must still be kept.
 func (c *conversation) runNeedsDeniedFiles(runID string) bool {
+	if strings.HasPrefix(runID, messagePrefix) { // one of C3's own (inbound.go), for the run that it begins
+		run := c.messages[runID].RunID
+		return c.runSheetNeeded(runID) || run != "" && c.runNeedsDeniedFiles(run)
+	}
+	if p := c.PendingTimeoutCont; p != nil && p.RunID == runID { // the run after it takes them over
+		return true
+	}
 	if _, open := c.Open[runID]; open {
 		return true
 	}
@@ -1158,7 +1181,7 @@ func (c *conversation) noteRunSheet(run t3.Run) {
 
 func (c *conversation) runSheetNeeded(key string) bool {
 	if strings.HasPrefix(key, messagePrefix) {
-		if slices.Contains(c.unseen, key) {
+		if slices.Contains(c.unseen, key) || c.PendingTimeoutCont != nil && key == messagePrefix+c.timeoutContID(c.PendingTimeoutCont) {
 			return true
 		}
 		for _, chat := range c.Chats {
@@ -1312,6 +1335,7 @@ func (c *conversation) tellEnd(chat *chatState, run t3.Run, answered map[*chatSt
 	case turn == deskTurn || c.isMuted:
 	case run.Status == "failed":
 		c.sayOf(chat, run.ID, c.cardID(run.ID, goOnButton), c.failure(run.ID))
+	case run.Status == "interrupted" && c.goesOnAfter(run.ID): // C3's own decline ended it
 	case run.Status == "interrupted" && run.ID != c.stopped:
 		c.sayOf(chat, run.ID, "", "The turn was stopped.")
 	case run.Status == "interrupted" && c.has(c.stopper) && c.hears(chat) != c.hears(c.stopper): // that one has "Stopped."
@@ -1334,7 +1358,7 @@ func (c *conversation) tellEnd(chat *chatState, run t3.Run, answered map[*chatSt
 		} else if !line.isEmpty() {
 			answered[to] = !isReplied
 			c.answer(chat, to, run.ID, line)
-		} else if !isReplied && !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(0), run.ID) && !c.hasPlan(run.ID) {
+		} else if !isReplied && !chat.isBoard() && (c.hasChat(chat, run.ID) || continued(run) != "") && !c.hasSpoken(chat, run.ID) && !slices.Contains(c.taskRuns(0), run.ID) && !c.hasPlan(run.ID) && !c.goesOnAfter(run.ID) {
 			c.say(chat, "Done, without an answer.")
 		}
 	}

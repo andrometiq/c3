@@ -278,7 +278,7 @@ func (b *Broker) handlePermissionSettled(_ *ipc.Conn, stub *Stub, raw []byte) {
 		return
 	}
 	switch msg.Outcome {
-	case "allow", "allow_session", "deny", "answered", "not_run", "unknown":
+	case "allow", "allow_session", "deny", "answered", "not_run", "timed_out", "unknown":
 	default:
 		log.Printf("perm settled id=%s: invalid outcome %q; coercing to unknown", msg.RequestID, msg.Outcome)
 		msg.Outcome = "unknown"
@@ -714,6 +714,16 @@ func permResolvedText(tool, preview, behavior string, at time.Time) string {
 	return permPromptText(tool, preview) + "\n\n" + verdict + " · " + at.Format("15:04")
 }
 
+const ownerUnavailable = "owner unavailable"
+
+// timedOutLine says that a request was denied because nobody answered it in time.
+func timedOutLine(reason string) string {
+	if reason == "" || strings.EqualFold(reason, ownerUnavailable) {
+		reason = ownerUnavailable // in the middle of a line
+	}
+	return "⌛ Timed out — Denied automatically (" + reason + ")"
+}
+
 func permSettledText(tool, preview, outcome string, at time.Time) string {
 	verdict := "🖥 Settled in the CLI"
 	switch outcome {
@@ -721,6 +731,8 @@ func permSettledText(tool, preview, outcome string, at time.Time) string {
 		verdict = "✅ Allowed in the CLI"
 	case "allow_session":
 		verdict = "🔁 Allowed for session in the CLI"
+	case "timed_out":
+		verdict = timedOutLine("")
 	}
 	return permPromptText(tool, preview) + "\n\n" + verdict + " · " + at.Format("15:04")
 }

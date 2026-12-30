@@ -305,6 +305,14 @@ Bare `{"op":"release"}` drops all held routes, sends **no response**, and *tombs
 
 C3's own adapter for T3 Code also sends the name `notice` (a line of C3's: like `reply`, but the owner gets it where the chat is for guests) and two more args: `only_route` (the call is refused once the session has another chat; `ask_register` takes it too) and `for_guests` (what a guest chat gets instead of `text`; empty means nothing). They are not for agents.
 
+That adapter also offers `t3_config:1`. A broker that accepts it pushes the owner's settings right after `hello_ack` and again after every reload of `mappings.json`; there is no reply, and each push replaces the last:
+
+```json
+{"op":"t3_config","approval_timeout_sec":300}
+```
+
+`approval_timeout_sec` is how long an approval may wait before the adapter declines it for the owner: `auto_mode_approval.wait_seconds` (30–300) if the feature is on and `on_timeout` isn't `"ask"`, else `0`, which means never. Without a push, as from an older broker, it is off.
+
 A `tool_call` before any attach returns `error.message = "tool_call before attach: no route claimed"`. A stalled route worker returns a clean timeout error rather than wedging your read loop.
 
 **`args` never carries a destination.** Every tool call goes to the route your session claimed with `attach`, and only there. A `chat_id` or `topic_id` inside `args` is **refused**, not honoured and not ignored — the call fails with `"<field> is not a tool argument"`. Do not add either to a tool schema you expose. They were once honoured, which meant a compromised or prompt-injected agent could address any chat and thread the `topics` tool showed it; the destination is now structurally the claimed route. Note the refusal is on **presence**, not on disagreement: sending `chat_id` equal to your own route's id is still an error, because a value-comparing check would accept `chat_id: null`.
@@ -568,9 +576,9 @@ A tap settles nothing. The verdict or answer is pushed to you as usual and the c
 {"op":"ask_settled","ask_id":"<same>","outcome":"accepted"}
 ```
 
-- `permission_settled.outcome`: `allow`, `allow_session` (when the broker accepted `perm_session:1`), and `deny` (the card adds “in &lt;your host&gt;” unless that was the tap), `answered` (in the host, the verdict not known), `not_run`, or `unknown`.
+- `permission_settled.outcome`: `allow`, `allow_session` (when the broker accepted `perm_session:1`), and `deny` (the card adds “in &lt;your host&gt;” unless that was the tap), `answered` (in the host, the verdict not known), `not_run`, `timed_out` (your adapter denied it because nobody answered in time; only when the broker accepted `t3_config:1`, others show it as `unknown`), or `unknown`.
 - `ask_settled.outcome`: `accepted` (the tapped answer counts), `answered` (in the host), `chat` (by a message typed in the chat), or `closed`. Any other value reads as `closed`.
-- `reason?` is a few words for `not_run` and `closed`.
+- `reason?` is a few words for `not_run`, `timed_out` and `closed`.
 
 `ask_settled` gets no reply and is owner-bound like `permission_settled`: an unknown id, or another session's, changes nothing.
 

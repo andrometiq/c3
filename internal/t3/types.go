@@ -53,6 +53,7 @@ type (
 	}
 	Message struct {
 		ID, RunID, Role, CreatedBy, Text string
+		CreatedAt                        string
 		ScheduledTaskID                  string // sent by a schedule, though CreatedBy says user
 		DelegatedCompletion              struct{ ParentRunID string }
 		Notification                     Notification

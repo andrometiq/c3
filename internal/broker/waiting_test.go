@@ -321,6 +321,9 @@ func TestWaitingApproval_SaysSentUntilItsAdapterSettlesIt(t *testing.T) {
 		{"allow", "not_run", "T3 restarted", "⏹ T3 restarted, not run ·"},
 		{"allow", "surprise", "", "🖥 Closed in T3 Code ·"},
 		{"", "allow", "", "✅ Allowed in T3 Code ·"},
+		{"", "timed_out", "", "⌛ Timed out — Denied automatically (owner unavailable) ·"},
+		{"", "timed_out", "Owner unavailable", "⌛ Timed out — Denied automatically (owner unavailable) ·"},
+		{"", "timed_out", "T3 restarted", "⌛ Timed out — Denied automatically (T3 restarted) ·"},
 	} {
 		t.Run(tc.tap+" then "+tc.outcome+tc.reason, func(t *testing.T) {
 			b, fc, stub, frames := waitingSession(t)

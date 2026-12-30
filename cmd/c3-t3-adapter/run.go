@@ -110,6 +110,8 @@ type member struct {
 	canQueueCard    bool                       // the broker accepts CapabilityT3Queued
 	canPermSession  bool                       // the broker accepts CapabilityPermSession
 	canT3Policy     bool                       // the broker accepts CapabilityT3Policy
+	approvalTimeout time.Duration              // how long an approval card may wait, by the broker's OpT3Config; 0: for good; under the store's lock
+	isSendingOn     bool                       // C3 is having the agent go on after a timeout (timeout.go); under the store's lock
 	nonOwnerSending int                        // in-flight non-owner message dispatches; under the store's lock
 	policyMu        sync.Mutex                 // serializes OpT3Policy writes, seqs, and ack waiters
 	policyTold      *bool                      // last AllowAgyPolicy sent to broker; guarded by policyMu
@@ -282,7 +284,7 @@ func (m *member) connectThread() error {
 	hello := struct {
 		ipc.HelloMsg
 		Thread string `json:"thread"`
-	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued, ipc.CapabilityPermSession, ipc.CapabilityT3Policy},
+	}{ipc.HelloMsg{Op: ipc.OpHello, CLI: "t3", Build: buildidentity.Current(), PID: os.Getpid(), CWD: m.Folder, Capabilities: []string{threadCapability, ipc.CapabilityRoutes, ipc.CapabilityWork, ipc.CapabilityT3Queued, ipc.CapabilityPermSession, ipc.CapabilityT3Policy, ipc.CapabilityT3Config},
 		RenderState: ipc.RenderCapable, ProtocolVersion: ipc.ProtocolVersion}, m.id}
 	var ack ipc.HelloAckMsg
 	if err := errors.Join(m.conn.WriteJSON(hello), m.read(&ack)); err != nil {
@@ -484,6 +486,8 @@ func (m *member) listen() {
 			if json.Unmarshal(raw, &ack) == nil {
 				m.notePolicyAck(ack.Seq, ack.AllowAgyPolicy)
 			}
+		case ipc.OpT3Config:
+			m.takeConfig(raw)
 		case ipc.OpT3HookReply:
 			m.locked(func() {
 				if run := m.currentRun(); run != "" {
@@ -603,6 +607,9 @@ func (m *member) forget(chat *chatState) {
 	}
 	if m.PendingModel != nil && m.PendingModel.Chat == chat.Route {
 		m.PendingModel = nil
+	}
+	if m.PendingTimeoutCont != nil && m.PendingTimeoutCont.Route == chat.Route {
+		m.PendingTimeoutCont = nil
 	}
 	clear(chat.tapped)
 	if chat.isTelegram() { // only there are cards for approvals
@@ -777,6 +784,7 @@ func (m *member) take(update t3.Update) error {
 		}
 		m.isMuted = off[t3.Forwarding] != ""
 		m.noteEarlier(update)
+		m.noteOwners(update)
 		m.apply(update, time.Now())
 		if !m.hasSeenCurrent && m.isCurrent {
 			m.hasSeenCurrent = true
@@ -1359,6 +1367,7 @@ const (
 	notHere   = "Not sent, as it isn't in the project folder"
 	notOwn    = "Not sent without the owner's Allow, as others may be behind it or read it"
 	notDenied = "Not sent, as you denied it"
+	notAsked  = "Not sent without your Allow, as this work wasn't asked for here"
 )
 
 // partsOf is what goes now of an answer, for it can have waited: its words, and each image and file by itself, so that one
@@ -1370,12 +1379,13 @@ func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, fold
 	if files == nil {
 		return []outgoing{next}, ""
 	}
-	var isOwners bool
+	var isOwners, isAsked bool
 	var denied []string
 	var beforeThread t3.Thread
 	m.locked(func() {
 		isOwners = m.isOwners(next.Run) && !chat.mayHaveGuests()
-		denied = slices.Clone(m.DeniedFiles[next.Run])
+		isAsked = m.isAskedIn(chat, next.Run)
+		denied = m.deniedFiles(next.Run)
 		beforeThread = m.view.thread
 	})
 	folder, err := m.findFolder()
@@ -1401,6 +1411,8 @@ func (m *member) partsOf(chat *chatState, next outgoing) (parts []outgoing, fold
 		folder, why = "", notInApp
 	case !isOwners:
 		folder, why = "", notOwn
+	case !isAsked:
+		folder, why = "", notAsked
 	case err != nil:
 		why = notSent
 	}

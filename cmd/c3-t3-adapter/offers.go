@@ -140,10 +140,10 @@ func (c *conversation) stuckLine(chat *chatState) string {
 	return stuckText + " The /stop came from " + c.stopper.fullName() + "."
 }
 
-// hasStop says whether T3 was asked to stop a run.
+// hasStop says whether T3 was asked to stop a run, and that still counts.
 func (c *conversation) hasStop(run string) bool {
 	for _, item := range c.items {
-		if item.Type == "run_interrupt_request" && item.RunID == run {
+		if item.Type == "run_interrupt_request" && item.RunID == run && item.Status != "cancelled" {
 			return true
 		}
 	}

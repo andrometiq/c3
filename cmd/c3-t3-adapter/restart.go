@@ -208,6 +208,7 @@ func (r *runner) restart(ctx context.Context, request ipc.T3Request, answer *ipc
 	if words != "" && mustAsk(request, answer, sentence(words)+cuts, now.ids...) {
 		return nil
 	}
+	_ = m.change(m.dropTimeoutCont)
 	answer.Text = restartedText
 	return m.endSessions(ctx, m.id, now.sessions, "C3's operator restarts the agent.")
 }

@@ -818,6 +818,7 @@ func TestHandlePermissionSettled_RendersExactOutcomeAndEmptyKeyboard(t *testing.
 	}{
 		{requestID: "allow", outcome: "allow", verdict: "✅ Allowed in the CLI"},
 		{requestID: "other", outcome: "unknown", verdict: "🖥 Settled in the CLI"},
+		{requestID: "nobody", outcome: "timed_out", verdict: "⌛ Timed out — Denied automatically (owner unavailable)"},
 	}
 	for _, test := range tests {
 		t.Run(test.outcome, func(t *testing.T) {

@@ -191,7 +191,7 @@ func stepOf(item t3.TurnItem) (step c3types.Step, isStep bool) {
 		step.Kind, step.Object, step.Words = kind, object, ""
 	}
 	switch item.Type {
-	case "user_message", "notification", "approval_request", "user_input_request", "secret_request", "error", "proposed_plan", "todo_list":
+	case "user_message", "notification", "approval_request", "user_input_request", "secret_request", "error", "proposed_plan", "todo_list", "run_interrupt_request":
 		return step, false
 	case "reasoning", "assistant_message":
 		text := strings.TrimSpace(strings.NewReplacer("**", "", "`", "").Replace(item.Text))

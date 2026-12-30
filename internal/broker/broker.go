@@ -574,6 +574,11 @@ func (b *Broker) swapMappingsAndUnlock(mf *mappings.MappingsFile) {
 	if b.Voice != nil {
 		b.Voice.setRetryExpiry(voiceRetryExpiryFromMappings(mf))
 	}
+	for _, stub := range b.Stubs.Snapshot() {
+		if stub.canT3Config.Load() {
+			go b.sendT3Config(stub) // one that doesn't read holds up nobody else
+		}
+	}
 }
 
 // SetPersistedCallback registers a channel's durable-persist notifier.

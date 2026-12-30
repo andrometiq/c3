@@ -43,6 +43,8 @@ type Stub struct {
 	Thread               string      // immutable hello identity; "" when the process is the session
 	t3AgyPolicy          atomic.Bool // T3 adapter signal: true only on active owner auto-mode non-guest state
 	canT3Policy          atomic.Bool // adapter negotiated CapabilityT3Policy
+	canT3Config          atomic.Bool // adapter negotiated CapabilityT3Config, and has its hello ack
+	t3ConfigMu           sync.Mutex  // held from the look at the settings to the end of the push, so the last push is current
 	ConnID               uint64
 
 	// Conn is opaque from the registry's POV — broker package wires it after

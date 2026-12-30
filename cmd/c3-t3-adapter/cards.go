@@ -70,6 +70,7 @@ type card struct {
 	note         string          // what C3 has to say of it
 	folder       string          // with server: where it runs and whose it is, by Claude's own hooks (witness.go)
 	server       *ipc.MCPServer
+	postedAt     time.Time
 	allowSession bool // T3 explicitly offered acceptForSession, and this chat/run may show the owner-only button
 
 	button string // of an offer of C3's own (offers.go)
@@ -123,10 +124,16 @@ func (m *member) watchCards() {
 		m.askBroker()
 		m.showCards()
 		m.tellQueued()
+		m.goOnAfterTimeout()
+		var timesOut <-chan time.Time
+		if wait := m.untilTimeout(); wait > 0 {
+			timesOut = time.After(wait)
+		}
 		select {
 		case <-m.ctx.Done():
 			return
 		case <-ticker.C:
+		case <-timesOut:
 		case <-m.hasNews:
 		}
 	}
@@ -149,7 +156,8 @@ func (m *member) showCards() {
 			isReplaced := slices.ContainsFunc(wanted, func(c card) bool { return c.about() == old.about() })
 			isOver := !slices.ContainsFunc(wanted, func(c card) bool { return c.id == old.id }) &&
 				!(m.calls[old.about()] == underWay && (old.button != "" || old.item.Type == "approval_request" || old.isQuestion() && m.requests[old.about()].Status == "resolved")) && // by whom, it will tell
-				!(m.calls[old.about()] == taken && old.item.Type == "approval_request" && m.requests[old.about()].Status == "pending" && !isReplaced && !m.isShut(chat)) // T3 will say what came of it
+				!(m.calls[old.about()] == taken && old.item.Type == "approval_request" && m.requests[old.about()].Status == "pending" && !isReplaced && !m.isShut(chat)) && // T3 will say what came of it
+				!m.isInDoubt(chat, old)
 			if isOver {
 				frames = append(frames, m.ending(chat, old, isReplaced))
 				if !old.isQuestion() && m.calls[old.about()] == 0 { // T3 never got the tap, and the card now says so
@@ -178,6 +186,7 @@ func (m *member) showCards() {
 				if line == 0 {
 					chat.Outbox[0].isCard = true
 				}
+				c.postedAt = time.Now()
 				chat.posted = append(chat.posted, c)
 				if c.item.Type == "approval_request" {
 					m.came(chat, c.about())
@@ -200,6 +209,7 @@ func (m *member) showCards() {
 			m.calls[request.ID] = underWay
 			m.working.Go(func() { m.noteCall(chat, request.ID, m.decline(m.ctx, request)) })
 		}
+		m.timeOut(chat, time.Now())
 		for id := range chat.Given {
 			if request, isKnown := m.requests[id]; isKnown && request.Status != "pending" && m.calls[id] != underWay {
 				delete(chat.Given, id)
@@ -545,7 +555,7 @@ func (c *conversation) canSendOwnFiles(run, channel string, media []json.RawMess
 		if turn == deskTurn {
 			continue
 		}
-		if turn != chatTurn || c.isLost(chat, run) || c.isReplied(chat, run) {
+		if turn != chatTurn || !c.isAskedIn(chat, run) || c.isLost(chat, run) || c.isReplied(chat, run) {
 			return false
 		}
 		to := c.target(chat, run)
@@ -770,7 +780,12 @@ func (m *member) extractDeniedPaths(raw json.RawMessage) []string {
 }
 
 func (c *conversation) isDeniedFile(run, path string) bool {
-	return matchesDeniedFile(path, c.DeniedFiles[run])
+	return matchesDeniedFile(path, c.deniedFiles(run))
+}
+
+// deniedFiles are those of a run, with the ones that C3's own message brought along from the run before.
+func (c *conversation) deniedFiles(run string) []string {
+	return slices.Concat(c.DeniedFiles[run], c.DeniedFiles[c.runs[run].UserMessageID])
 }
 
 func matchesDeniedFile(path string, denied []string) bool {
@@ -897,7 +912,7 @@ func (c *conversation) isBlockOpen(chat *chatState, blocked t3.TurnItem, now tim
 
 // isWritten says whether a person wrote a message, and didn't only answer a card.
 func (c *conversation) isWritten(message t3.Message) bool {
-	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, answerPrefix) && !strings.HasPrefix(message.ID, feedbackPrefix)
+	return message.CreatedBy == "user" && !strings.HasPrefix(message.ID, answerPrefix) && !strings.HasPrefix(message.ID, feedbackPrefix) && !isTimeoutCont(message.ID)
 }
 
 // questions are the cards of a request, up to the first question that has no answer. One that buttons can't
@@ -1000,14 +1015,15 @@ func (m *member) ending(chat *chatState, c card, isReplaced bool) any {
 		outcome = "deny"
 	case c.item.Type == "command_execution":
 		reason = "No longer open"
+	case m.hasTimedOut(chat, c):
+		outcome, reason = "timed_out", "Owner unavailable"
 	case request.Status != "resolved" && (m.view.thread.ArchivedAt != "" || m.view.thread.DeletedAt != ""):
 		reason = "The thread is closed"
 	case c.button != "":
 		reason = m.whyOver(chat, c)
 	case request.Status == "cancelled", request.Status == "expired", request.Decision == "cancel":
 		reason = "The turn was stopped"
-		why := request.ResponseCapability.Reason
-		if request.Status == "expired" || strings.Contains(why, "restart") || strings.Contains(why, "shut down") || strings.Contains(why, "session was closed") {
+		if isOfRestart(request) {
 			reason = "T3 restarted"
 		} else if run := c.item.RunID; request.Status == "cancelled" && !c.isQuestion() && isAtWork(m.runs[run]) && m.stopped != run {
 			outcome, reason = "unknown", "" // the agent took it back, as when a hook of the user's answered; it may have run
@@ -1104,6 +1120,11 @@ func (m *member) takeCardFrame(raw []byte) {
 					return
 				}
 				chat.tapped[c.id] = frame.Behavior
+				if frame.Behavior != "deny" {
+					m.noteOwner()
+				} else if p := m.PendingTimeoutCont; p != nil && p.RequestID == c.item.RequestID && !p.IsTaken { // C3's own no didn't reach T3
+					m.dropTimeoutCont()
+				}
 			})
 		case ipc.PermissionRefused:
 			_ = m.change(func() {
@@ -1240,6 +1261,7 @@ func (m *member) noteAnswer(chat *chatState, asked card, answer any) {
 		chat.Given[asked.about()] = map[string]any{}
 	}
 	chat.Given[asked.about()][asked.id], m.isChanged = answer, true
+	m.noteOwner()
 }
 
 // came notes when a question is in the chat, as the broker says. One that comes again after a restart was there before.

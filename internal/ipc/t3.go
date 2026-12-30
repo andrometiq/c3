@@ -17,6 +17,7 @@ const (
 	OpT3Queued       Op = "t3_queued"        // adapter → broker (thread conn): update or clear an in-memory waiting card (only when broker accepts CapabilityT3Queued)
 	OpT3Policy       Op = "t3_policy"        // adapter → broker (thread conn): update whether T3 Antigravity auto-policy is allowed now (only when broker accepts CapabilityT3Policy)
 	OpT3PolicyAck    Op = "t3_policy_ack"    // broker → adapter (thread conn): acknowledges OpT3Policy once stored on the stub
+	OpT3Config       Op = "t3_config"        // broker → adapter (thread conn): T3ConfigMsg, right after the hello ack and after each reload of the settings
 	OpT3HookReply    Op = "t3_hook_reply"    // broker → adapter (thread conn): notifies that C3's T3 Antigravity hook auto-approved a non-media c3_t3.reply call
 	OpT3Adapter      Op = "t3_adapter"       // `c3-broker t3` → broker
 	OpT3AdapterReply Op = "t3_adapter_reply" // broker → `c3-broker t3`
@@ -191,6 +192,14 @@ type T3QueuedMsg struct {
 	Preview      string `json:"preview,omitempty"`
 	Count        int    `json:"count,omitempty"`
 	RestartsTurn bool   `json:"restarts_turn,omitempty"`
+}
+
+// T3ConfigMsg gives a thread's connection the owner's settings that the adapter acts on itself. Each one replaces the
+// last whole. Without one, as from an older broker, everything in it is off.
+type T3ConfigMsg struct {
+	Op Op `json:"op"` // = OpT3Config
+	// ApprovalTimeoutSec is how long an approval card may wait before the adapter denies the request for the owner; 0 never.
+	ApprovalTimeoutSec int `json:"approval_timeout_sec"`
 }
 
 // T3PolicyMsg tells the broker whether Antigravity T3 auto-policy (owner-configured

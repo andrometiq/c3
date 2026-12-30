@@ -82,7 +82,7 @@ func TestRecordedEventsCarryWhatCardsAndForwardingNeed(t *testing.T) {
 	}
 }
 
-func TestAPlanAndTheEndOfALimitAreRead(t *testing.T) {
+func TestAPlanAStopAndTheEndOfALimitAreRead(t *testing.T) {
 	read := func(payload string) *TurnItem {
 		contract := &Contract{off: map[Feature]string{}}
 		event, used := contract.decodeEvent("turn-item.updated", json.RawMessage(payload))
@@ -94,6 +94,9 @@ func TestAPlanAndTheEndOfALimitAreRead(t *testing.T) {
 	}
 	if i := read(`{"id":"plan:1","type":"proposed_plan","runId":"run:1","planId":"p","markdown":"# Do it","streaming":false}`); i.Type != "proposed_plan" || i.RunID != "run:1" {
 		t.Errorf("plan: %+v", i)
+	}
+	if i := read(`{"id":"stop:1","type":"run_interrupt_request","runId":"run:1","status":"completed","ordinal":50}`); i.Type != "run_interrupt_request" || i.RunID != "run:1" {
+		t.Errorf("stop: %+v", i)
 	}
 	if i := read(`{"id":"e","type":"error","runId":"run:1","status":"failed","failure":{"class":"usage_limit","message":"m","resetAt":"2026-03-08T15:05:00.000Z"}}`); i.Failure.ResetAt != "2026-03-08T15:05:00.000Z" {
 		t.Errorf("limit: %+v", i)
@@ -112,7 +115,7 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 		"provider thread": "background task", "item/user_message": "user message", "item/assistant_message": "answer", "item/notification": "notification",
 		"item/dynamic_tool": "tool call", "item/command_execution": "blocked command", "item/approval_request": "approval item",
 		"item/user_input_request": "question item", "item/compaction": "compaction", "item/error": "retry", "item/": "answer",
-		"item/secret_request": "answer", "item/file_change": "answer", "item/web_search": "answer", "item/proposed_plan": "answer", "item/subagent": "answer"}
+		"item/secret_request": "answer", "item/file_change": "answer", "item/web_search": "answer", "item/proposed_plan": "answer", "item/subagent": "answer", "item/run_interrupt_request": "answer"}
 	for record, expected := range records {
 		for _, path := range strings.Fields(expected.needs) {
 			t.Run(record+" without "+path, func(t *testing.T) {
@@ -125,7 +128,7 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 					t.Fatal(err)
 				}
 				event := update["event"].(map[string]any)
-				if kind, isItem := strings.CutPrefix(record, "item/"); isItem && kind != "" { // four of them were never recorded
+				if kind, isItem := strings.CutPrefix(record, "item/"); isItem && kind != "" { // some of them were never recorded
 					event["payload"].(map[string]any)["type"] = kind
 					event["payload"].(map[string]any)["childThreadId"] = "thread:child"
 				}

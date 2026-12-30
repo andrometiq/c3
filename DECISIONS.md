@@ -3,6 +3,80 @@
 Entries are newest first. This is the public architecture record: it records
 rulings and rationale, never private operational details.
 
+## D069: Unanswered T3 approval cards time out on Auto, and the agent goes on
+
+**Date:** 2026-12-30
+
+**Decision:** `auto_mode_approval.wait_seconds` with `on_timeout: "deny"` (the
+default) now also covers approval cards of T3 Code threads. The broker offers
+`t3_config:1` and pushes `OpT3Config` (`approval_timeout_sec`) to each T3 thread
+connection right after its hello ack and after every reload of the settings; `0`
+(feature off, or `on_timeout: "ask"`), or no push at all, keeps the timeout off.
+
+`c3-t3-adapter` declines an open `approval_request` once its card has been in
+Telegram for that long (counted anew if C3 posts it again), only while the
+stream is live, `runtimeMode` is `auto`, the card is posted and neither tapped,
+closed nor being answered. Until then the request stays open in both T3's window
+and Telegram. Questions, the cards for commands that Claude's own check blocked,
+and C3's own offers never time out. The decline goes through the same command id
+as a tap, so whichever reaches T3 first counts. The card then ends as
+`timed_out`: "Timed out — Denied automatically (owner unavailable)".
+
+- **Drivers that take feedback** (`supportsFeedback`) get the reason with the
+  decline and go on in their own turn. C3 sends nothing else.
+- **Drivers that don't** (Antigravity over ACP) learn only that the answer was
+  no, and usually end the turn. C3 keeps one pending continuation per thread
+  and, once that run is over, sends one message that names the step and tells
+  the agent to leave it and do the rest. It is dropped if the agent already went
+  on by itself (a word, or a call begun after the no that worked; a call beside
+  the step that the no cut off, which T3 shows as failed, is no such sign), or if
+  anything newer exists: a run, a queued or unconfirmed message, a word typed in
+  T3, `/stop` or a stop in T3's window that wasn't taken back, `/new`, a
+  restart by the operator, or somebody's own answer to the request after all. A
+  scheduled run in a conversation of its own gets none, as the message would go
+  to the thread's main one; nor does a run that T3 shows as cancelled, which is
+  also what its own restart looks like. The chat that had the card gets the
+  closing answer, also of work begun in T3.
+- **Trust:** the message would count as the owner's word, so it is sent only
+  when no chat of the thread may have guests, no guest's or board page's words
+  are behind the run, and none are waiting or on their way. A run that the owner
+  didn't begin (one that a background task or a subagent woke, one that T3
+  resumed after a usage limit, or a schedule's) qualifies only if the thread has
+  no message known to be a guest's or a page's. If it has one of another agent's,
+  who may pass on a guest's words, C3 must also be able to trace the run back to
+  the owner by what T3 itself names, with no such message on the way; a guess of
+  C3's at what woke the agent isn't enough. The run it begins has the
+  rights of the run it goes on with, never more: owner checks, `OpT3Policy`,
+  session allows and tap-free files all look through it to the origin, an
+  unknown origin counts as not the owner's, files denied before stay denied,
+  files of work that wasn't asked for in the chat still need a tap, and it never
+  brings back full access.
+- **Bounds:** the message id is derived from the request id and what was sent is
+  kept on disk, so a retry or restart repeats nothing. After three in a row
+  without a sign of the owner, the next timeout brings one notice instead. Any
+  message of the owner's, in the chat or in T3, or a tap on Allow starts the
+  count again.
+- **What was asked** is named in the message by the tool, the program with its
+  subcommand ("git push …") or the name of the file, never by an argument: a key
+  can be anywhere in a command, and rules that look for one miss too many. Only
+  programs on a list of C3's, scripts, and the files of a file tool are named.
+  The agent chose the names of scripts, files and `make` targets, so the message
+  has them short and in quotes.
+- **Whose no it was:** if T3's answer to C3's decline gets lost, C3 gives the same
+  one again before the card ends. T3 takes a repeat of its own command and
+  refuses one after somebody else's, so the card and the count go by that.
+
+**Why:** on an unattended run, one approval nobody saw stopped all other work
+until morning. A plain decline isn't enough for drivers without feedback: the
+agent isn't told why, and the run just ends. Doing this in the adapter, on T3's
+own request, keeps one card live in both places; a timeout in the `PreToolUse`
+hook would have needed a second, standalone card (against D068). It is limited
+to `auto` because in a supervised mode the user has asked to be waited for.
+
+**Rejected:** allowing on timeout, or retrying the same step later. A
+continuation without a limit. Sending one in guest or board threads, where words
+that aren't the owner's could steer a turn that carries the owner's rights.
+
 ## D068: Hooks-only Antigravity PreToolUse plugin and broker policy for T3 Code
 
 **Date:** 2026-12-29

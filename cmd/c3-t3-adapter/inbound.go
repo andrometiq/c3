@@ -355,7 +355,12 @@ func (m *member) handOverWith(ctx context.Context, messages []c3types.Inbound, i
 			})
 		}
 		if err == nil {
-			err = m.change(func() { m.markHanded(keys); m.untell(chat, from.about()) })
+			err = m.change(func() {
+				m.markHanded(keys)
+				if m.untell(chat, from.about()); allOf(batch, isOwn) && !allOf(batch, isNoted) {
+					m.noteOwner()
+				}
+			})
 		}
 		if err == nil {
 			continue
@@ -425,6 +430,7 @@ func (m *member) command(ctx context.Context, chat *chatState, send handover, ba
 	case "stop":
 		var run string
 		m.locked(func() { run = m.currentRun(); m.stopped, m.stopper, m.isStopping = run, chat, true })
+		_ = m.change(m.dropTimeoutCont)
 		err := m.order(ctx, chat, send, "/stop", "thread.stop", nil, "Stopped.")
 		m.change(func() { m.isStopping = false; m.noteHeld(chat, time.Now()) })
 		if err == nil {
@@ -1411,7 +1417,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if err != nil {
 		return err
 	}
-	mode, _, err := m.settleAccess(ctx, messages, true)
+	mode, _, err := m.settleAccess(ctx, messages, send.after == nil) // the owner's yes waits for the owner's own next message
 	if err != nil {
 		return err
 	}
@@ -1529,7 +1535,7 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 	if err := m.change(func() {
 		hasGuestsNow := slices.ContainsFunc(m.Chats, (*chatState).mayHaveGuests) || slices.ContainsFunc(messages, isFromGuest)
 		needsLateSessionReset := !isFresh && m.needsSessionReset(chat, isOwners, hasGuestsNow)
-		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent || !switchWait && m.canSwitchPending() || needsLateSessionReset
+		isElsewhere, isOther = !m.takesFrom(chat), m.view.thread.ModelSelection.InstanceID != checked.ModelSelection.InstanceID || m.view.thread.RuntimeMode != checked.RuntimeMode || !m.isCurrent || !switchWait && m.canSwitchPending() || needsLateSessionReset || send.after != nil && !m.isNextToSend(send.after)
 		if isElsewhere || isOther { // files take a while
 			m.overtaking = ""
 			return
@@ -1541,6 +1547,16 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		if raw == "" && !to.isBoard() && send.SheetReply != "" {
 			m.setRunSheet(messagePrefix+send.ID, send.SheetReply)
 		}
+		if send.after != nil {
+			m.setRunSheet(messagePrefix+send.ID, cmp.Or(m.RunSheet[send.after.RunID], to.SheetReply, sheetMode(driver, mode, to.isBoard())))
+			if denied := m.deniedFiles(send.after.RunID); len(denied) > 0 {
+				m.DeniedFiles[messagePrefix+send.ID] = denied
+			}
+			if m.notedMsgs == nil {
+				m.notedMsgs = map[string]bool{}
+			}
+			m.notedMsgs[messagePrefix+send.ID] = true // nobody wrote it, so it is on no card of what waits
+		}
 		if len(messages) > 0 {
 			remember(&chat.Asked, asked{messagePrefix + send.ID, messages[len(messages)-1].MessageID})
 			if allOf(messages, isNoted) {
@@ -1548,6 +1564,9 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 					m.notedMsgs = map[string]bool{}
 				}
 				m.notedMsgs[messagePrefix+send.ID] = true
+				if !slices.Contains(m.Noted, messagePrefix+send.ID) {
+					remember(&m.Noted, messagePrefix+send.ID)
+				}
 			}
 		}
 	}); err != nil {
@@ -1574,7 +1593,9 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 			}
 			m.Refused, m.refusal, m.isChanged = m.Refused+1, send.Keys, true
 		case err == nil:
-			m.landed(send)
+			if m.landed(send); send.after != nil {
+				m.hasSentOn(send.after.RequestID) // together with what follows, which would count as newer
+			}
 			if sessionReset {
 				m.say(chat, "C3 started a fresh context before this message to clear an earlier session approval.")
 			}

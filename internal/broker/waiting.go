@@ -211,6 +211,8 @@ func (p *pendingPerm) settledText(msg ipc.PermissionSettledMsg, at time.Time) st
 		if msg.Reason != "" {
 			line = "⏹ " + msg.Reason + ", not run"
 		}
+	case "timed_out":
+		line = timedOutLine(msg.Reason)
 	}
 	return permPromptText(p.toolName, p.preview) + "\n\n" + line + " · " + at.Format("15:04")
 }
