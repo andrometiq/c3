@@ -177,7 +177,7 @@ func t3On(ctx context.Context, out io.Writer) error {
 	state := askAboutT3Adapter(true)
 	agyNote := ""
 	if agyProfiles > 0 {
-		agyNote = fmt.Sprintf("- Antigravity T3 PreToolUse hooks are installed in %d profile(s) under %s.\n",
+		agyNote = fmt.Sprintf("- Antigravity T3 PreToolUse hooks are installed in %d profile(s) under %s, with C3's rules and skills.\n",
 			agyProfiles, filepath.Join(setup.Home, "userdata", "providers", "antigravity"))
 	}
 	for _, w := range agyWarnings {
@@ -259,7 +259,7 @@ func t3Off(ctx context.Context, out io.Writer) error {
 		var agyWarnings []string
 		removed, agyWarnings, agyError = removeT3AgyHooks(setup.Home)
 		if removed > 0 {
-			fmt.Fprintf(out, "C3's Antigravity T3 hooks are out of %d profile(s).\n", removed)
+			fmt.Fprintf(out, "C3's Antigravity T3 hooks, rules and skills are out of %d profile(s).\n", removed)
 		}
 		for _, w := range agyWarnings {
 			fmt.Fprintf(out, "Antigravity T3 hooks warning: %s\n", w)

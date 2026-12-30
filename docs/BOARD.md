@@ -14,7 +14,8 @@ the layer under any form: per-part threads, voice notes, approvals, and redrawin
 The skill's `samples/` folder has two pages agents write from: options the owner chooses between, and the
 screens of a flow with a canvas to pan and zoom. Both are plain page code on the page API, with no part of
 C3 behind them; `scripts/board/check-samples.mjs` runs them in the real shell. The Claude Code plugin ships
-them; other CLIs learn the main rule (a choice goes through `c3.chat`) from the attach result.
+them, and so does C3's plugin for Antigravity in T3 Code; other CLIs learn the main rule (a choice goes through
+`c3.chat`) from the attach result.
 
 ## Routes and ownership
 

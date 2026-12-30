@@ -24,6 +24,7 @@ func TestAnUpdateRenewsC3sFilesOfEveryHost(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "") // no T3 of this machine's
 	plugin := writeHostFile(t, "{}", home, ".gemini", "config", "plugins", "c3", "plugin.json")
 	cursor := writeHostFile(t, cursorFetchCommandTitle+"old", home, ".cursor", "commands", "c3-fetch.md")
 	own := writeHostFile(t, "my own fetch, not C3's", home, ".cursor", "commands", "fetch.md")
@@ -55,6 +56,7 @@ func TestAnUpdateAddsC3ToNoHost(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CODEX_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "") // no T3 of this machine's
 	writeHostFile(t, "mine\n", home, ".codex", "AGENTS.md")
 	if err := refreshHosts(); err != nil {
 		t.Fatal(err)

@@ -78,6 +78,25 @@ against the live T3 thread stub brings T3 Antigravity `Auto` ergonomics to
 parity without requiring `Full access`, widening D058 file exfiltration, or
 risking duplicate approval cards or duplicate chat replies.
 
+**Amended 2026-12-30:** the plugin is no longer hooks-only. It also has
+`rules/AGENTS.md` and skills (`c3-board` with both sample pages, `c3-attach`,
+`c3-status` and others), still without `mcp_config.json`.
+- **Why:** a chat's rules come once, with its first message, and are lost when
+  Antigravity compacts its context; it hardly ever opens the MCP server's
+  instructions, and had none of C3's commands in T3. The rules stay in its
+  system prompt. They hold only for threads with a chat, and leave the way to
+  answer (last message or `reply`) to the chat's own rules.
+- **One file list** (`t3AgyPluginFiles`) serves install, check and removal. A
+  file that a later version drops must stay known to the removal.
+- **Refresh:** `c3-broker refresh-hosts` (each update) and each start of the
+  broker write what is missing or outdated while T3 support is on, also in
+  profiles made since. A failure there is only a warning.
+- **The user's files:** the refresh runs unasked, so every rule and skill has a
+  mark of C3's. A file without it in the same place is never replaced or
+  removed; the profile is skipped with a warning. Links are not followed.
+- `attach`, `detach` and `output` stay out of `AgyT3Tools`; the skills that name
+  them add no permission.
+
 ## D067: Owner-only "Allow for session" on T3 approval cards
 
 **Date:** 2026-12-29

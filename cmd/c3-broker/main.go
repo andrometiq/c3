@@ -689,6 +689,14 @@ func runDaemon() (err error) {
 	}
 	fmt.Fprintf(os.Stderr, "c3-broker: listening on %s (pid %d)\n", sockPath, os.Getpid())
 	br.RestartT3Adapter() // it connects to the socket
+	// An update by hand (make install) runs no refresh-hosts, and T3 may have got new Antigravity profiles since.
+	warnings, err := refreshT3AgyHooks()
+	for _, warning := range warnings {
+		log.Printf("Antigravity in T3 Code: %s", warning)
+	}
+	if err != nil {
+		log.Printf("Antigravity in T3 Code: C3's hooks, rules and skills may be old ones: %v", err)
+	}
 
 	reload := func(_ os.Signal) {
 		// Config reload — re-read mappings.json from disk and swap

@@ -123,7 +123,8 @@ func refreshHostsWith(brokerPath string) {
 }
 
 // refreshHosts is `c3-broker refresh-hosts`, which an update runs. It writes C3's own files anew for each agent
-// that has them, and adds C3 to none: it may have been taken out by hand.
+// that has them, and adds C3 to none: it may have been taken out by hand. Antigravity in T3 is the exception: while T3
+// support is on, each of its profiles gets the plugin.
 func refreshHosts() error {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -154,14 +155,18 @@ func refreshHosts() error {
 			failed = append(failed, err)
 		}
 	}
-	return errors.Join(failed...)
+	warnings, err := refreshT3AgyHooks()
+	for _, warning := range warnings {
+		fmt.Fprintf(os.Stderr, "warning: Antigravity in T3 Code: %s\n", warning)
+	}
+	return errors.Join(append(failed, err)...)
 }
 
 // printPostInstall tells the user what happened and what to do next after a
 // successful binary swap and broker bounce.
 func printPostInstall(newVersion string) {
 	fmt.Printf("C3 binaries updated to %s. The broker bounce triggers adapter upgrade hints. Compatible open Claude and Antigravity sessions upgrade themselves; older or incompatible adapters show a notice to run /mcp and reconnect c3.\n", newVersion)
-	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; C3's files for Antigravity, Codex, Cursor and dcode are renewed in place where they were installed.")
+	fmt.Println("Claude plugin slash commands and hooks update separately through /plugin; C3's files for Antigravity (also in T3 Code), Codex, Cursor and dcode are renewed in place where they were installed.")
 }
 
 // runVersion prints this binary's build version.
