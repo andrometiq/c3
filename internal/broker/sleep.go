@@ -294,6 +294,14 @@ func (b *Broker) wakeKeeping(chat RouteKey, keepMsg int64) (waited int, wasAslee
 	return waited, wasAsleep
 }
 
+// tellToLook has the adapter of a T3 thread that is awake look at its chats' queues. The time is the last waking's, so the
+// thread isn't woken anew. False means that it wasn't told: it looks as it wakes, or as it connects again.
+func (b *Broker) tellToLook(thread *Stub) bool {
+	record := b.sleepOf(thread)
+	conn, _ := thread.ConnValue().(*ipc.Conn)
+	return !record.isAsleep() && conn != nil && conn.WriteJSON(ipc.SessionAwakeMsg{Op: ipc.OpSessionAwake, Since: record.Woken}) == nil
+}
+
 func (b *Broker) removeSleepLine(chat RouteKey, message int64) {
 	if err := b.withShower(chat, func(shower channel.WorkShower) error {
 		return shower.RemoveWork(chat.ChatID, message)

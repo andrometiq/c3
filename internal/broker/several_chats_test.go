@@ -274,7 +274,7 @@ func TestAPagesActIsMarkedWhereverItIsRead(t *testing.T) {
 		_, err := b.Drain(DrainSpec{Source: firstBoard, Target: c3TopicKey, SourceName: "board:plan"})
 		drained <- err
 	}()
-	systemEvent(t, peer) // "Messages drained in"
+	readOp(t, peer, ipc.OpSessionAwake) // the drain has the thread look at its queues
 	if err := <-drained; err != nil {
 		t.Fatal(err)
 	}

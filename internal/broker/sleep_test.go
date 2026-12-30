@@ -1056,6 +1056,39 @@ func TestASleepingThreadHasNoOtherWayToItsMessages(t *testing.T) {
 	rig.b.wake(t3TestTopic)
 }
 
+// The adapter of a T3 thread leaves out the notice that other agents read, so only a word to look brings it what was drained.
+func TestAThreadGetsWhatIsDrainedIntoItsTopicAtOnce(t *testing.T) {
+	rig := newSleepRig(t)
+	rig.wakes() // the adapter knows this time, and the drain must not tell of another
+	waitUntil(t, "the first waking", func() bool { return rig.agent.count("awake") == 1 })
+	woken := rig.b.sleepOf(rig.holder())
+	frames := len(rig.agent.kinds())
+
+	topic := int64(999)
+	source := MakeRouteKey("telegram", guestTestGroup, &topic)
+	for i := range int64(2) {
+		if err := rig.b.Queue.Append(queueRouteKey(source), messageFrom(guestTestGroup, guestTestOwner, 50+i, fmt.Sprintf("§%d", i+1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := rig.b.Drain(DrainSpec{Source: source, Target: t3TestTopic, SourceName: "other", TargetName: "c3"})
+	if err != nil || !res.NudgeSent || res.NoticeSent {
+		t.Errorf("the drain: %+v %v", res, err)
+	}
+	rig.expect(2)
+	if got := rig.agent.kinds()[frames:]; !slices.Equal(got, []string{"awake", "look"}) {
+		t.Errorf("the adapter got %q, want one word to look and the look", got)
+	}
+	for _, sent := range rig.ch.sendRepliesSnapshot() {
+		if strings.Contains(sent.Text, "fetch_queue") {
+			t.Errorf("the topic reads %q", sent.Text)
+		}
+	}
+	if now := rig.b.sleepOf(rig.holder()); now != woken {
+		t.Errorf("the drain changed the thread's sleep from %+v to %+v", woken, now)
+	}
+}
+
 func TestTheTopicOfADeadSleeperIsFree(t *testing.T) {
 	b, _ := t3Broker(t)
 	dead := &Stub{ConnID: 99, CLI: "t3", PID: 999_999_999, Thread: "one", stableSessionID: "one"}

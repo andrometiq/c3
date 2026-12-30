@@ -293,11 +293,6 @@ func (b *Broker) moveTopic(from movable) error {
 		if isEmpty := (*EmptySourceError)(nil); errors.As(err, &isEmpty) {
 			return nil
 		}
-		if holder, isHeld := b.Routes.Holder(key); err == nil && isHeld && holder.CLI == "t3" && !b.isAsleep(holder) { // its adapter fetches once it is told to look
-			if conn, _ := holder.ConnValue().(*ipc.Conn); conn != nil {
-				_ = conn.WriteJSON(ipc.SessionAwakeMsg{Op: ipc.OpSessionAwake, Since: b.sleepOf(holder).Woken}) // else it looks as it connects
-			}
-		}
 		return err
 	}
 	if err := drain(); err != nil {

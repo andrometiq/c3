@@ -446,6 +446,9 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 // A render-incapable holder (forked session) is treated as no-holder, exactly
 // like the organic hold path (worker.go CanRenderPush).
 //
+// A T3 thread's holder is its adapter, which fetches by itself and leaves such
+// an event out. It gets the word to look at the queue instead (tellToLook).
+//
 // No live holder / render-incapable / write failed → ONE drain-notice to the
 // target topic via the channel's SendReply (the worker.go held-notice shape).
 // One notice per DRAIN, never per message — the organic held path re-notifies
@@ -455,7 +458,13 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 	if landed == 0 {
 		return
 	}
-	if holder, held := b.Routes.Holder(spec.Target); held && holder.IsAlive() && holder.CanRenderPush() && !b.prompts.draining.Load() && !b.isAsleep(holder) {
+	holder, held := b.Routes.Holder(spec.Target)
+	if held && holder.CLI == "t3" && holder.IsAlive() && b.tellToLook(holder) {
+		res.NudgeSent = true
+		log.Printf("drain nudge dst=%s told thread %q to look (%d drained in)", res.TargetKey, holder.Thread, landed)
+		return
+	}
+	if held && holder.CLI != "t3" && holder.IsAlive() && holder.CanRenderPush() && !b.prompts.draining.Load() && !b.isAsleep(holder) {
 		if conn, ok := holder.ConnValue().(*ipc.Conn); ok && conn != nil {
 			sysev := &c3types.SystemEvent{
 				Source: spec.Target.Channel,
