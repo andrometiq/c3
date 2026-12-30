@@ -21,7 +21,7 @@ import (
 
 const (
 	t3AgyPluginName    = "c3-t3"
-	t3AgyPluginVersion = "0.6.1"
+	t3AgyPluginVersion = "0.6.2"
 
 	t3AgyManifest = "plugin.json"
 	t3AgyHooks    = "hooks.json"
