@@ -94,6 +94,9 @@ func TestABoardComesDuringATelegramTurn(t *testing.T) {
 			t.Errorf("the board is %+v", other)
 		}
 	})
+	if rules := m.manual(m.Chats[1]); m.Chats[1].SheetDigest != sheetDigest(rules, sheetReplyDirect, true) { // else its first message brings them again
+		t.Errorf("the notice counts as other rules than %q", rules)
+	}
 	chat.set(func() { chat.deaf, chat.typed = "", 0 })
 	chat.tapOn(1, "allow")
 	eventually(t, "typing goes on", func() (isShown bool) { chat.set(func() { isShown = chat.typed > 2 }); return isShown })

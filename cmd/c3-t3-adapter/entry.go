@@ -184,7 +184,7 @@ func runEntry(ctx context.Context, transport mcp.Transport) error {
 	if err != nil {
 		log.Printf("mcp: starting without C3: %v", err)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "c3", Version: buildidentity.Current()}, &mcp.ServerOptions{Instructions: chatRules + "\n\n" + crispForChat})
+	server := mcp.NewServer(&mcp.Implementation{Name: "c3", Version: buildidentity.Current()}, &mcp.ServerOptions{Instructions: instructions})
 	for _, tool := range agentTools(about.Capabilities) {
 		server.AddTool(tool, func(ctx context.Context, request *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			callID, _ := request.Params.Meta["callId"].(string) // Codex's name for it, then Claude Code's

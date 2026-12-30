@@ -88,8 +88,11 @@ func TestTheWebChatsSheetFitsT3(t *testing.T) {
 	if strings.Contains(rules, "📎") {
 		t.Errorf("the web chat's rules are %s", rules)
 	}
-	if strings.Contains(rules, "a notice") || !strings.Contains(rules, "`spoken_replies`") || !strings.HasSuffix(rules, "\n- "+mode.WebPageRule) || strings.Contains(rules, "output") {
+	if strings.Contains(rules, "a notice") || !strings.Contains(rules, "`spoken_replies`") || !strings.HasSuffix(rules, webRules) || strings.Contains(rules, "output") {
 		t.Errorf("the rules are\n%s", rules)
+	}
+	if text := sheet(rules, "claudeAgent", "auto", true, false); strings.Count(text, mode.WebPageRule) != 1 {
+		t.Errorf("the rule on pages comes %d times in\n%s", strings.Count(text, mode.WebPageRule), text)
 	}
 }
 

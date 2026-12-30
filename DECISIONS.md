@@ -873,6 +873,22 @@ before a question is its answer: both would be a word that nobody gave.
 **Amended 2026-12-29:** Mid-turn messages queue by default under
 `queue_after_active`; `/now` barges into the turn at work (D066).
 
+**Amended 2026-12-30:** T3's agents get the whole protocol of `internal/mode`,
+in the words that hold in T3 (`internal/mode/t3.go`), from one text: the MCP
+server's instructions, the rules with a chat's message and the Antigravity
+plugin's rules file.
+- **Why:** each place had its own selection, so agents in T3 didn't know the
+  multi-part reply or on-the-go mode, and nothing showed it. The table in
+  `internal/mode/modetest` now says which surface has which piece; a piece that
+  is missing without a reason there fails the tests of that surface.
+- **The rules go again** with the chat's next message once they differ from the
+  ones that the agent has (an update, a guest), and after a compaction. C3 keeps
+  a digest for each chat, and the last compaction by T3's number for it, so that
+  a restart or a snapshot doesn't repeat them. Whether the agent has C3's tools
+  stays out of the digest, because a restart forgets it.
+- **Boards** keep only their own rules (`channel.BoardRules`): they show plain
+  text.
+
 ## D050: Everybody but the operators is a guest, and guests can only write
 
 **Date:** 2026-12-23

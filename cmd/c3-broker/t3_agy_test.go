@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Andrometiq/c3/internal/mode"
+	"github.com/Andrometiq/c3/internal/mode/modetest"
 	"github.com/Andrometiq/c3/internal/t3"
 )
 
@@ -351,16 +352,15 @@ func TestT3AgyPluginHasRulesAndSkillsForT3(t *testing.T) {
 	for _, want := range []string{
 		"It applies only to a thread with a chat", "`c3-chat`", "In any other thread leave this file and C3's tools aside",
 		"never call `attach`, `reply` or `fetch_queue` unless the task tells you to",
-		mode.FormatRule, mode.CrispProtocol + " Applies to chat replies; turns typed in T3 stay full detail.", mode.MultipartProtocol, mode.WebPageRule,
-		"the Telegram topic stays and each answer goes to the chat that asked",
 		"Follow the chat's own `rules`", "write your crisp answer here as your last message", "exactly `[📎 file](/abs/path)`",
-		"`download_attachment`, then `read_file`", "Taps wait for the end of your turn", "`c3-board` skill",
+		"again after your context was compacted", "`c3-board` skill",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("the rules lack %q", want)
 		}
 	}
-	for _, wrong := range []string{mode.ModeProtocol, mode.OnTheGoProtocol, "makes web the output", "answered at the laptop"} {
+	modetest.Check(t, modetest.T3AgyRules, rules)
+	for _, wrong := range []string{"makes web the output", "answered at the laptop"} {
 		if strings.Contains(rules, wrong) {
 			t.Errorf("the rules have the terminal's %q", wrong)
 		}

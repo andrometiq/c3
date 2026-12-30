@@ -13,6 +13,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/mappings"
 	"github.com/Andrometiq/c3/internal/mcptools"
+	"github.com/Andrometiq/c3/internal/mode/modetest"
 	"github.com/Andrometiq/c3/internal/queue"
 	"github.com/Andrometiq/c3/internal/sessionhandoff"
 )
@@ -141,6 +142,8 @@ func TestInstallAgyIntoHome_WritesValidConfigPlugin(t *testing.T) {
 			t.Fatalf("rules/AGENTS.md missing %q:\n%s", want, ruleText)
 		}
 	}
+
+	modetest.Check(t, modetest.Standalone, ruleText)
 
 	// skills/*/SKILL.md (board + 17 C3 slash commands = 18 total, matching Claude Code)
 	if len(agyPluginSkills) != 18 {

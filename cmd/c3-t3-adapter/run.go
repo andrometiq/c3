@@ -21,6 +21,7 @@ import (
 	"github.com/Andrometiq/c3/internal/adaptercore"
 	"github.com/Andrometiq/c3/internal/buildidentity"
 	"github.com/Andrometiq/c3/internal/c3types"
+	"github.com/Andrometiq/c3/internal/channel"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/t3"
 )
@@ -445,6 +446,7 @@ func (m *member) listen() {
 						chat.Notice = attached.Notice
 					case chat.isBoard() && attached.Notice != "": // a board's holds its rules, beside its link and its first page
 						chat.NeedsSheet, chat.Agent, chat.SheetReply = false, m.view.thread.ModelSelection.InstanceID, sheetReplyDirect
+						chat.SheetDigest = sheetDigest(channel.BoardRules(chat.selector(), true), sheetReplyDirect, true)
 					}
 					if !attached.AlreadyAttached {
 						chat.posted = nil

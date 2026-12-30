@@ -26,7 +26,8 @@ const t3AgyMark = "<!-- C3 writes this file anew; what you change here is lost. 
 const t3AgySampleMark = "\n  Sample: "
 
 // t3AgyRules is what Antigravity keeps in its system prompt through every compaction, also in the threads that have no
-// chat. The rules of a chat itself come with its first message and are in cmd/c3-t3-adapter (askedForTools, webRules).
+// chat. The rules of a chat itself come with its first message and are in cmd/c3-t3-adapter (sheetFor). Both have the pieces
+// of internal/mode/t3.go.
 func t3AgyRules() (string, error) {
 	text, err := t3AgyText.ReadFile("t3agy/rules.md")
 	if err != nil {
@@ -38,7 +39,8 @@ func t3AgyRules() (string, error) {
 	}
 	var out strings.Builder
 	err = rules.Option("missingkey=error").Execute(&out, map[string]string{
-		"Format": mode.FormatRule, "Crisp": mode.CrispProtocol, "Multipart": mode.MultipartProtocol, "WebPage": mode.WebPageRule})
+		"Format": mode.FormatRule, "Crisp": mode.T3CrispProtocol, "Multipart": mode.MultipartProtocol, "OnTheGo": mode.T3OnTheGoProtocol,
+		"Attachments": mode.T3AttachmentRule, "Taps": mode.T3TapRule})
 	return t3AgyMark + "\n\n" + out.String(), err
 }
 

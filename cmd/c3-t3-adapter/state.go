@@ -62,6 +62,8 @@ type threadState struct {
 
 	Woken time.Time `json:",omitzero"` // the last waking that the broker told of
 
+	Compacted int64 `json:",omitempty"` // the last compaction seen, by T3's number for it, which counts on from run to run
+
 	Access       *access    `json:",omitempty"` // what C3 did about full access; an older C3 drops it, and asks again
 	Strict       string     `json:",omitempty"` // the mode at the owner's tap on the page, until C3 sees the thread without full access and without a yes
 	PendingModel *modelPick `json:",omitempty"` // an agent change waiting for a turn or background work to end
@@ -122,7 +124,7 @@ func (s *threadState) alone() *threadState {
 	return &threadState{
 		Folder: s.Folder, Handed: s.Handed, Refused: s.Refused, Past: s.Past, Strict: s.Strict,
 		SessionGrants: cloneSessionGrants(s.SessionGrants), SessionGrantFallback: s.SessionGrantFallback.clone(),
-		LeftAt: time.Now(),
+		Compacted: s.Compacted, LeftAt: time.Now(),
 	}
 }
 
@@ -154,10 +156,11 @@ type chatState struct {
 
 	Spoken string `json:",omitempty"` // ON or OFF, once the web chat has said whether replies are read aloud there
 
-	NeedsSheet bool   // the next note carries the rules for this chat
-	Agent      string // who has the rules, as T3 names its set-ups of agents
-	Sheet      string `json:",omitempty"` // the message that carried them, by T3's id
-	SheetReply string `json:",omitempty"` // "", "asked" (Antigravity skips `reply`), or "direct" (uses `reply`)
+	NeedsSheet  bool   // the next note carries the rules for this chat
+	Agent       string // who has the rules, as T3 names its set-ups of agents
+	Sheet       string `json:",omitempty"` // the message that carried them, by T3's id
+	SheetReply  string `json:",omitempty"` // "", "asked" (Antigravity skips `reply`), or "direct" (uses `reply`)
+	SheetDigest string `json:",omitempty"` // of the rules that the agent has (sheetDigest); an older C3 noted none, so they go once more
 
 	isLeaving bool // the broker says that it went, and not yet which chats are left; nothing goes in from it
 	posted    []card
@@ -320,10 +323,12 @@ type handover struct {
 	IsFresh bool `json:",omitempty"` // it starts with an empty context
 	IsNow   bool `json:",omitempty"` // explicit /now barge-in into the turn at work
 
-	Agent      string // whom it was written for: only that one has the rules then
-	Rules      string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
-	SheetReply string `json:",omitempty"` // the SheetReply value this handover carries (preserved across retries)
-	Try        int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
+	Agent       string // whom it was written for: only that one has the rules then
+	Rules       string `json:",omitempty"` // the route of the chat whose rules those are, if not of its own
+	SheetReply  string `json:",omitempty"` // the SheetReply value this handover carries (preserved across retries)
+	SheetDigest string `json:",omitempty"` // the SheetDigest that the chat has with it, or sheetInDoubt
+	Compacted   int64  `json:",omitempty"` // the thread's as it was first tried
+	Try         int64  // T3 answers a repeat of a refused command with the old refusal, so the next try has another number
 
 	after *timeoutCont // what timed out, if C3 has the agent go on after it (timeout.go)
 }

@@ -178,6 +178,10 @@ const (
 // chatRules opens the server's instructions and reply's description: agents may drop the first and cut the second.
 const chatRules = `Answer a message that opens with a [C3 chat: …] mark with the reply tool: it came from the user's chat, where they can't see what you write here. Then end your turn with one short status line. The answer goes to the chat that asked; name ` + "`channel`" + ` when more than one asked, or for another one. Answer any other message here, without the tool: it was typed in T3. If the tool is refused or missing, write your whole answer here as your last message (for project files, end with one ` + "`[📎 name](/abs/path)`" + ` line per file and put any captions in the message text), and C3 passes it on.`
 
+// instructions are what the MCP server tells each agent, whether its thread has a chat or not. Below mode.MaxInstructionsRunes,
+// so that no agent cuts them.
+const instructions = chatRules + "\n\n" + mode.T3Protocol
+
 const (
 	unprovenText    = "Nothing was done: C3 can't prove which T3 thread this call comes from (%v). Don't try again. Write your answer here as your last message: if this thread is connected to a chat, C3 passes it on."
 	unreadText      = "Nothing was done: C3 can't see this thread in T3 right now (%v). Write your answer here as your last message."

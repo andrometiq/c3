@@ -56,8 +56,9 @@ func (f *fakeT3) steps(words ...string) (steps []string) {
 		case "thread.runtime-mode.set":
 			step = command["runtimeMode"].(string)
 		case "message.dispatch":
+			said, _, _ := strings.Cut(asRead(command), "\n<t3_context") // the rules in there have words of their own
 			for _, word := range words {
-				if strings.Contains(asRead(command), word) {
+				if strings.Contains(said, word) {
 					step = word
 				}
 			}

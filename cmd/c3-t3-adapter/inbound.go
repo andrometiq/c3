@@ -33,7 +33,7 @@ const (
 	sheetReplyAsked  = "asked"
 	sheetReplyDirect = "direct"
 
-	crispForChat = mode.CrispProtocol + " Applies to chat replies; turns typed in T3 stay full detail."
+	crispForChat = mode.T3CrispProtocol
 )
 
 const mayAsk = "When you need permission, just make the call: it can reach the user's phone with Allow and Deny. Plans and secrets can only be answered in T3."
@@ -194,10 +194,9 @@ func guidance(capabilities c3types.Capabilities) string {
 		"as a `<channel>` event", "as a message", "as `<channel>` events", "as messages").Replace(capability.GuidanceFor(capabilities))
 }
 
-// webRules are for the web chat beside its channel's own sheet: on-the-go mode as other sessions have it, but for the rule
-// on where answers go.
+// webRules are for the web chat beside its channel's own sheet and mode.T3Protocol, which has the rest of on-the-go mode.
 const webRules = "- Permissions are given in the user's Telegram chat or in T3, not here.\n" +
-	"- To ask with choices, use your own question tool: C3 brings its questions here in words, and the user's next message answers. Or write them with `reply`.\n- " + mode.WebPageRule
+	"- To ask with choices, use your own question tool: C3 brings its questions here in words, and the user's next message answers. Or write them with `reply`."
 
 // manual is what the agent must know of a chat to write there.
 func (m *member) manual(chat *chatState) string {
@@ -231,16 +230,17 @@ func sheetMode(driver, runtimeMode string, isBoard bool) string {
 	return sheetReplyDirect
 }
 
-// sheet adds to a chat's manual Crisp mode, permissions guidance, and what the agent can't do without C3's tools.
+// sheet adds to a chat's manual C3's protocol, permissions guidance, and what the agent can't do without C3's tools.
 // On full-access Antigravity calls C3's `reply` tool directly like Claude (no approval tap); on stricter modes T3
 // prompts before every Antigravity MCP call, so Telegram/web turns get askedForTools for tap-free crisp mirroring.
 func sheet(text, driver, runtimeMode string, hasTools, isBoard bool) string {
 	return sheetFor(text, sheetMode(driver, runtimeMode, isBoard), hasTools, isBoard)
 }
 
+// sheetFor leaves mode.T3Protocol out for a board: that shows plain text only, and has rules of its own (channel.BoardRules).
 func sheetFor(text, replyMode string, hasTools, isBoard bool) string {
 	if !isBoard {
-		text = crispForChat + "\n\n" + text
+		text = mode.T3Protocol + "\n\n" + text
 	}
 	if replyMode == sheetReplyAsked {
 		text = askedForTools + "\n\n" + text
@@ -248,6 +248,16 @@ func sheetFor(text, replyMode string, hasTools, isBoard bool) string {
 		text = withoutTool + "\n\n" + text
 	}
 	return mayAsk + "\n\n" + text
+}
+
+// sheetInDoubt stands in for the digest of a sheet while T3 can have taken either of two.
+const sheetInDoubt = "?"
+
+// sheetDigest is what C3 keeps of the sheet that an agent has, to tell whether that is still the one it would get now: an
+// update can change the words, and a guest or a new broker what holds for the chat. Whether the agent has C3's tools isn't
+// in it, because C3 can learn that only from the agent's first call.
+func sheetDigest(text, replyMode string, isBoard bool) string {
+	return digest(sheetFor(text, replyMode, false, isBoard))
 }
 
 // inOrder is batches, but when nobody knows whether T3 has what it was given last, that comes first and as it was:
@@ -335,9 +345,10 @@ func (m *member) handOverWith(ctx context.Context, messages []c3types.Inbound, i
 		word, rest := commandOf(&batch[0])
 		send.IsRaw = word != ""
 		m.locked(func() {
-			send.Try = m.Refused
+			send.Try, send.Compacted = m.Refused, m.Compacted
 			if t := chat.Trying; t != nil && len(t.Keys) == len(keys) && allOf(keys, func(key string) bool { return slices.Contains(t.Keys, key) }) {
 				send.ID, send.Try, send.Agent, send.SheetReply = t.ID, t.Try, t.Agent, t.SheetReply
+				send.SheetDigest, send.Compacted = cmp.Or(t.SheetDigest, sheetInDoubt), t.Compacted // an older C3 noted no digest
 			}
 		})
 		var err error
@@ -392,10 +403,11 @@ func (c *conversation) landed(send handover) {
 	for _, chat := range c.Chats {
 		chat.NeedsSheet = chat.NeedsSheet || send.IsFresh // the rules go with the context
 		if !send.IsRaw && (send.Rules == chat.Route || send.Rules == "" && chat.isOurs(messagePrefix+send.ID)) {
-			if chat.NeedsSheet || chat.SheetReply != send.SheetReply {
+			if chat.NeedsSheet || chat.SheetReply != send.SheetReply || chat.SheetDigest != send.SheetDigest {
 				chat.Sheet = messagePrefix + send.ID
 			}
-			chat.NeedsSheet, chat.Agent, chat.SheetReply = false, send.Agent, send.SheetReply
+			// What was compacted since it was written can have taken the rules with it.
+			chat.NeedsSheet, chat.Agent, chat.SheetReply, chat.SheetDigest = send.Compacted < c.Compacted, send.Agent, send.SheetReply, send.SheetDigest
 		}
 	}
 	if c.isChanged = true; send.IsFresh {
@@ -1458,6 +1470,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 				return err
 			case word != "" && raw != "":
 				text += word + "\n"
+			case slices.Contains(about.Files, word): // many files that are too large would fill the note
+				about.Files = append(about.Files, "(The same goes for another "+attachment.Kind+".)")
 			case word != "":
 				about.Files = append(about.Files, word)
 			case file.ID != "":
@@ -1472,12 +1486,21 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 		if driver == "antigravity" && !to.isBoard() && (send.SheetReply == sheetReplyAsked || wantsReply == sheetReplyAsked) {
 			effectiveSheet = sheetReplyAsked
 		}
+		manual := m.manual(to)
+		current := sheetDigest(manual, effectiveSheet, to.isBoard())
 		m.locked(func() {
-			needsSheet = needsSheet || to.SheetReply != effectiveSheet
+			isKnown := to.isBoard() || m.caps[to.channel()] != nil // else the sheet would say that the chat can show nothing
+			needsSheet = needsSheet || to.SheetReply != effectiveSheet || isKnown && to.SheetDigest != current
+			switch {
+			case !needsSheet:
+				current = to.SheetDigest
+			case send.SheetDigest != "" && send.SheetDigest != current: // T3 can have the first try, with the sheet of then
+				current = sheetInDoubt
+			}
 		})
-		send.SheetReply = effectiveSheet
+		send.SheetReply, send.SheetDigest = effectiveSheet, current
 		if needsSheet {
-			about.Notice, about.Rules = notice, sheetFor(m.manual(to), effectiveSheet, m.hasTools.Load(), to.isBoard())
+			about.Notice, about.Rules = notice, sheetFor(manual, effectiveSheet, m.hasTools.Load(), to.isBoard())
 			if !hasBegunAnew && !hasGuests {
 				if earlier := m.earlierNote(ctx, driver); earlier != "" {
 					about.Rules += "\n\n" + earlier
@@ -1729,9 +1752,12 @@ func (m *member) upload(ctx context.Context, attachment c3types.Attachment) (fil
 	if ctx.Err() != nil {
 		return file, "", ctx.Err()
 	}
+	if result.IsError {
+		return file, notFetched(attachment.Kind, path), nil
+	}
 	data, err := os.ReadFile(path)
-	if result.IsError || err != nil {
-		return file, "(The " + attachment.Kind + " could not be fetched from the chat.)", nil
+	if err != nil {
+		return file, notFetched(attachment.Kind, err.Error()), nil
 	}
 	name := cutName(filepath.Base(path)) // C3's own: the sender's could read as a line of C3's or T3's
 	kind := attachment.MIME
@@ -1747,6 +1773,36 @@ func (m *member) upload(ctx context.Context, attachment c3types.Attachment) (fil
 		return t3.Attachment{}, "(" + name + " is on this computer: " + path + ")", nil
 	}
 	return file, "", err
+}
+
+const (
+	reasonLimit = 500 // characters of the broker's words on a file; those on one that is too large have the way out at their end
+	offerUpload = "Don't try again: offer the user a link for it from the `upload_link` tool, which takes larger files."
+)
+
+var (
+	// botToken matches the token in an address of Telegram's. The broker takes it out of its errors; this is in case one slips
+	// through.
+	botToken = regexp.MustCompile(`\d{5,}:[\w-]{20,}`)
+	// isTooLarge matches how the broker, Telegram and C3's channels say that a file is over the limit for downloads.
+	isTooLarge = regexp.MustCompile(`(?i)too (?:big|large)|download limit`)
+)
+
+// notFetched tells the agent why a file from the chat isn't there, in the broker's words, and what helps if it is too large.
+func notFetched(kind, reason string) string {
+	reason = botToken.ReplaceAllString(strings.Join(strings.Fields(reason), " "), "<redacted>")
+	hint := isTooLarge.MatchString(reason)
+	if runes := []rune(reason); len(runes) > reasonLimit {
+		reason = string(runes[:reasonLimit-1]) + "…"
+	}
+	note := "The " + kind + " could not be fetched from the chat"
+	if reason = strings.TrimRight(reason, "."); reason != "" {
+		note += ": " + reason
+	}
+	if hint && !strings.Contains(reason, "upload_link") {
+		note += ". " + strings.TrimSuffix(offerUpload, ".")
+	}
+	return "(" + note + ".)"
 }
 
 // cutName keeps a file's name within the 255 characters T3 takes, and its extension.

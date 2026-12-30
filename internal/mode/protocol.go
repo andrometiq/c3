@@ -26,8 +26,11 @@
 //     cmd/c3-broker/cli_host.go::ensureCodexAgentsMd (+
 //     codexAgentsMdBlock).
 //
-// If you extend the protocol, update all three call sites' tests, not
-// just this package's.
+// T3 Code's agents get their own version of it (t3.go).
+//
+// If you extend the protocol, add the piece to the table in modetest: it says
+// which surfaces must carry it, and the surfaces' own tests are checked
+// against it.
 package mode
 
 import (

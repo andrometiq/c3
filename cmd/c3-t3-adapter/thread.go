@@ -272,6 +272,18 @@ func (c *conversation) noteTakenBack() {
 	}
 }
 
+// noteCompacted has the rules go to the agent again if it has compacted its context since the last time: they may be gone from
+// it, or be there in other words. T3 tells of the old ones again with each snapshot, and they change nothing.
+func (c *conversation) noteCompacted(last int64) {
+	if last <= c.Compacted {
+		return
+	}
+	c.Compacted, c.isChanged = last, true
+	for _, chat := range c.Chats {
+		chat.NeedsSheet = true
+	}
+}
+
 // turnOf follows a run that T3 started back to the ones a person started. A turn of another chat is no chat turn.
 func (c *conversation) turnOf(chat *chatState, run string) turn {
 	return c.trace(chat, run, map[string]turn{})
@@ -982,6 +994,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 	}
 	var runs []t3.Run
 	var items []t3.TurnItem
+	var compacted int64
 	for _, event := range update.Events {
 		if event.Record == nil {
 			continue
@@ -1011,6 +1024,9 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 			runs = append(runs, *record)
 		case *t3.TurnItem:
 			items = append(items, *record)
+			if record.Type == "compaction" && record.Status == "completed" {
+				compacted = max(compacted, record.Ordinal)
+			}
 			if c.isCurrent { // else its place among the others isn't known
 				c.notePlan(*record)
 			}
@@ -1041,6 +1057,7 @@ func (c *conversation) apply(update t3.Update, now time.Time) {
 		}
 	}
 	c.noteTakenBack()
+	c.noteCompacted(compacted)
 	c.reconcileSessionGrant()
 	c.unseen = slices.DeleteFunc(c.unseen, c.isShown)
 	c.checkPending()

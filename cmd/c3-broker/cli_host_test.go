@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Andrometiq/c3/internal/mode/modetest"
 )
 
 // clearHostEnv unsets every env var DetectHostCLI consults so a test
@@ -438,6 +440,10 @@ func TestReplaceCodexAgentsMdBlock_KeepsTheTextAfterALostEnd(t *testing.T) {
 	if want := before + codexAgentsMdBlock() + "\nmine too\n"; !ok || got != want {
 		t.Errorf("it is now\n%s", got)
 	}
+}
+
+func TestCodexAgentsMdBlock_HasAllOfTheProtocol(t *testing.T) {
+	modetest.Check(t, modetest.Standalone, codexAgentsMdBlock())
 }
 
 // codexAgentsMdPath sanity — respects CODEX_HOME, falls back to ~/.codex.

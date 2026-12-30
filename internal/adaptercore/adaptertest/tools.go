@@ -23,6 +23,7 @@ import (
 	webchannel "github.com/Andrometiq/c3/internal/channel/web"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mode"
+	"github.com/Andrometiq/c3/internal/mode/modetest"
 	"github.com/Andrometiq/c3/internal/termtitle"
 	"github.com/Andrometiq/c3/internal/testutil"
 )
@@ -368,8 +369,9 @@ func RunMultiRouteToolSchemas(t *testing.T, server *mcp.Server) {
 }
 
 // RunInstructionsLimit checks that build produces instructions leading with
-// mode.FormatRule and fitting within mode.MaxInstructionsRunes across all
-// hello-ack shapes, in a 100-character working directory.
+// mode.FormatRule, with the whole protocol in them, and fitting within
+// mode.MaxInstructionsRunes across all hello-ack shapes, in a 100-character
+// working directory.
 func RunInstructionsLimit(t *testing.T, build func(ipc.HelloAckMsg) string) {
 	t.Helper()
 	folder := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
@@ -388,6 +390,7 @@ func RunInstructionsLimit(t *testing.T, build func(ipc.HelloAckMsg) string) {
 		if !strings.HasPrefix(out, mode.FormatRule) {
 			t.Errorf("%s: instructions start with %.80q; want the format rule", name, out)
 		}
+		modetest.Check(t, modetest.Standalone, out)
 		if length := utf8.RuneCountInString(out); length > mode.MaxInstructionsRunes {
 			t.Errorf("%s: instructions are %d characters; want at most %d", name, length, mode.MaxInstructionsRunes)
 		}

@@ -473,7 +473,8 @@ type fakeBroker struct {
 	fails     int    // and how many after it
 	isMute    bool   // it answers nobody
 	files     map[string]string
-	slowFile  chan struct{} // a file comes once this is closed
+	noFile    map[string]string // by file_id: why the broker has no such file
+	slowFile  chan struct{}     // a file comes once this is closed
 	tap       string
 	taps      []string // one per question, before tap
 	beforeTap func()   // what happens while a question is open
@@ -809,6 +810,9 @@ func (b *fakeBroker) runTool(conn *ipc.Conn, raw []byte) {
 		return
 	case call.Name == "upload_link" && (b.isGuests == false || call.Args["not_for_guests"] != true):
 		text = fmt.Sprint("a link for ", call.Args["channel"])
+	case call.Name == "download_attachment" && b.noFile[call.Args["file_id"].(string)] != "":
+		_ = conn.WriteJSON(ipc.ToolResultMsg{Op: ipc.OpToolResult, ID: call.ID, Error: &ipc.ErrorPayload{Message: b.noFile[call.Args["file_id"].(string)]}})
+		return
 	case call.Name == "download_attachment":
 		text = b.files[call.Args["file_id"].(string)]
 	case b.deaf != "" && call.Args["only_route"] == b.deaf:
@@ -2641,10 +2645,13 @@ func TestFilesGoAlong(t *testing.T) {
 		chat.files[name] = filepath.Join(folder, name)
 	}
 	in := message(1, "look")
-	in.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "small.png"}, {Kind: "document", FileID: "large.bin", Name: "report.bin"}, {Kind: "document", FileID: "gone", Name: "x"}, {Kind: "voice", FileID: "words"}}
+	in.Attachments = []c3types.Attachment{{Kind: "photo", FileID: "small.png"}, {Kind: "document", FileID: "large.bin", Name: "report.bin"}, {Kind: "document", FileID: "gone", Name: "x"}, {Kind: "video", FileID: "huge"}, {Kind: "video", FileID: "huge2"}, {Kind: "voice", FileID: "words"}}
+	chat.set(func() {
+		chat.noFile = map[string]string{"huge": "telegram: file is too big", "huge2": "telegram: file is too big"}
+	})
 	chat.push(in)
 	text := waitForTexts(t, server, 1)[0]
-	for _, want := range []string{"(large.bin is on this computer: " + chat.files["large.bin"] + ")", "(The document could not be fetched from the chat.)"} {
+	for _, want := range []string{"(large.bin is on this computer: " + chat.files["large.bin"] + ")", "(The document could not be fetched from the chat: open : ", "(The video could not be fetched from the chat: telegram: file is too big. " + offerUpload + ")", "(The same goes for another video.)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q isn't in %q", want, text)
 		}
