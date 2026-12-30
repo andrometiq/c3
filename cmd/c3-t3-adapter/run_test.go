@@ -75,6 +75,36 @@ type fakeTurn struct {
 	message, text, status string
 	isHeld                bool
 	mode                  string // that it began with
+	context, files        any    // as its message came with them, or was changed
+	isFresh               bool
+	into                  int // the turn that its message went into, if one
+}
+
+// fakeOf is the turn of a command that names a queued one, if T3 has it in its queue.
+func (f *fakeT3) fakeOf(command map[string]any) *fakeTurn {
+	run := cmp.Or(command["runId"], command["queuedRunId"])
+	at := slices.IndexFunc(f.turns, func(turn *fakeTurn) bool {
+		return turn.status == "queued" && fmt.Sprint("run:", turn.number) == run
+	})
+	if at < 0 {
+		return nil
+	}
+	return f.turns[at]
+}
+
+// queueProjection is the thread's runs and messages, with what the stream leaves out.
+func (f *fakeT3) queueProjection() string {
+	runs, messages := []any{}, []any{}
+	for _, turn := range f.turns {
+		run := fmt.Sprint("run:", turn.number)
+		runs = append(runs, map[string]any{"id": run, "ordinal": turn.number, "status": turn.status, "userMessageId": turn.message, "queueHeld": turn.isHeld, "freshContext": turn.isFresh,
+			"modelSelection": map[string]any{"instanceId": "claude", "model": "small"}})
+		if turn.into != 0 {
+			run = fmt.Sprint("run:", turn.into)
+		}
+		messages = append(messages, map[string]any{"id": turn.message, "runId": run, "createdBy": "user", "text": turn.text, "context": turn.context, "attachments": turn.files, "followsThreadSelection": true})
+	}
+	return asJSON(map[string]any{"thread": map[string]any{"id": threadID, "projectId": "project:1"}, "runs": runs, "messages": messages})
 }
 
 func newFakeT3() *fakeT3 {
@@ -130,6 +160,8 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 			return t3.ErrDown
 		} else if f.projection != "" {
 			return json.Unmarshal([]byte(f.projection), result)
+		} else if f.hasQueue && strings.Contains(asJSON(payload), `"messages"`) {
+			return json.Unmarshal([]byte(f.queueProjection()), result)
 		}
 		return json.Unmarshal([]byte(`{"thread":{"id":"thread:1","projectId":"project:1"}}`), result)
 	}
@@ -195,6 +227,10 @@ func (f *fakeT3) Call(ctx context.Context, method string, payload, result any) e
 			return err
 		}
 	}
+	if kind := command["type"]; f.hasQueue && slices.Contains([]any{"queued-run.edit", "queued-run.cancel", "queued-message.promote-to-steer"}, kind) && f.fakeOf(command) == nil {
+		f.refusals[id] = fmt.Sprintf("Run %v is not queued.", cmp.Or(command["runId"], command["queuedRunId"]))
+		return &t3.CallError{Reason: f.refusals[id]}
+	}
 	f.commands = append(f.commands, command)
 	if f.hasQueue {
 		f.carryOut(command)
@@ -221,7 +257,11 @@ func (f *fakeT3) show(turn *fakeTurn) {
 		turn.mode = f.mode
 	}
 	run := fmt.Sprint("run:", turn.number)
-	f.add(fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q,"queueHeld":%v}`, run, turn.number, turn.status, turn.message, turn.isHeld),
+	f.add(fmt.Sprintf(`run.updated {"id":%q,"ordinal":%d,"status":%q,"userMessageId":%q,"queueHeld":%v}`, run, turn.number, turn.status, turn.message, turn.isHeld))
+	if turn.into != 0 {
+		run = fmt.Sprint("run:", turn.into)
+	}
+	f.add(
 		fmt.Sprintf(`message.updated {"id":%q,"runId":%q,"createdBy":"user","text":%q}`, turn.message, run, turn.text))
 }
 
@@ -237,7 +277,14 @@ func (f *fakeT3) carryOut(command map[string]any) {
 	isHolding := slices.ContainsFunc(f.turns, func(turn *fakeTurn) bool { return turn.isHeld })
 	switch working := f.atWork(); command["type"] {
 	case "message.dispatch":
-		turn := &fakeTurn{number: len(f.turns) + 1, message: command["messageId"].(string), text: command["text"].(string), status: "running"}
+		turn := &fakeTurn{number: len(f.turns) + 1, message: command["messageId"].(string), text: command["text"].(string), status: "running",
+			context: command["context"], isFresh: command["freshContext"] == true}
+		files, _ := command["attachments"].([]t3.Attachment)
+		files = slices.Clone(files)
+		for i := range files { // T3 keeps each upload under an id of its own
+			files[i].ID = fmt.Sprintf("file-%d-%d", turn.number, i+1)
+		}
+		turn.files = files
 		if working != nil && command["deliveryIntent"] == "auto" {
 			f.add(fmt.Sprintf(`message.updated {"id":%q,"runId":"run:%d","createdBy":"user","text":%q}`, turn.message, working.number, turn.text))
 			return
@@ -257,6 +304,18 @@ func (f *fakeT3) carryOut(command map[string]any) {
 		f.holdQueue(false)
 		f.turns[at].status = "running"
 		f.show(f.turns[at])
+	case "queued-run.edit": // the id, the place and what else it had stay
+		turn := f.fakeOf(command)
+		turn.text, turn.context, turn.files = command["text"].(string), command["context"], command["attachments"]
+		f.show(turn)
+	case "queued-run.cancel":
+		turn := f.fakeOf(command)
+		turn.status = "cancelled"
+		f.show(turn)
+	case "queued-message.promote-to-steer":
+		turn := f.fakeOf(command)
+		turn.status, turn.into = "cancelled", working.number
+		f.show(turn)
 	}
 }
 

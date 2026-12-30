@@ -396,9 +396,8 @@ func TestWaitingCardLifecycleAndDriverLabels(t *testing.T) {
 	if card1.Text != "⏳ Queued: “fix the build”" {
 		t.Errorf("card1 text = %q", card1.Text)
 	}
-	if len(card1.Buttons) != 1 || len(card1.Buttons[0]) != 2 ||
-		card1.Buttons[0][0].Text != queuedSteerLabel || card1.Buttons[0][1].Text != queuedCancelLabel {
-		t.Fatalf("card1 buttons = %+v", card1.Buttons)
+	if got, want := rowsOf(card1), []string{"⚡ Steer now", "🗑 Cancel"}; !slices.Equal(got, want) {
+		t.Fatalf("card1 rows = %q, want %q", got, want)
 	}
 	// Tap "⚡ Steer now" -> promotes via T3SendNow and stale second tap returns t3AnswerGone.
 	x.tap(card1, t3PickNow)
@@ -414,9 +413,8 @@ func TestWaitingCardLifecycleAndDriverLabels(t *testing.T) {
 	before = len(x.ch.sendRepliesSnapshot())
 	sendQueued(ipc.T3QueuedMsg{RunID: "run:3", Preview: "run tests", Count: 1, RestartsTurn: true})
 	card2 := waitCard(before)
-	if len(card2.Buttons) != 1 || len(card2.Buttons[0]) != 2 ||
-		card2.Buttons[0][0].Text != queuedInterruptLabel || card2.Buttons[0][1].Text != queuedCancelLabel {
-		t.Fatalf("card2 buttons = %+v", card2.Buttons)
+	if got, want := rowsOf(card2), []string{"⚡ Interrupt & send", "🗑 Cancel"}; !slices.Equal(got, want) {
+		t.Fatalf("card2 rows = %q, want %q", got, want)
 	}
 	// Tap "🗑 Cancel" -> cancels via T3TakeOut.
 	reply = ipc.T3Answer{Text: "🗑 Taken out. The agent won't get it."}
@@ -454,6 +452,80 @@ func TestWaitingCardLifecycleAndDriverLabels(t *testing.T) {
 	waitUntil(t, "cleared waiting card", func() bool { return len(x.ch.editCallsSnapshot()) > editsBefore })
 	if alert := x.tap(card5, t3PickNow); alert != t3AnswerGone {
 		t.Errorf("cleared card tap = %q", alert)
+	}
+}
+
+// rowsOf are the buttons of a card, a row in each line; two in one row are cut off on a phone.
+func rowsOf(card c3types.ReplyArgs) (rows []string) {
+	for _, row := range card.Buttons {
+		var labels []string
+		for _, button := range row {
+			labels = append(labels, button.Text)
+		}
+		rows = append(rows, strings.Join(labels, " | "))
+	}
+	return rows
+}
+
+// With several messages waiting, one tap sends them all, and Cancel takes out the one that the card shows.
+func TestWaitingCardForSeveralMessages(t *testing.T) {
+	for name, test := range map[string]struct {
+		restarts bool
+		rows     []string
+		tap      string
+		action   string
+		answer   ipc.T3Answer
+		alert    string // a refusal: the card stays
+	}{
+		"all go into the turn": {false, []string{"⚡ Steer all now (3)", "🗑 Cancel oldest"}, t3PickNow, ipc.T3SendAll,
+			ipc.T3Answer{Text: "✅ Sending all 3 queued messages into the turn at work."}, ""},
+		"all interrupt it": {true, []string{"⚡ Interrupt & send all (3)", "🗑 Cancel oldest"}, t3PickNow, ipc.T3SendAll,
+			ipc.T3Answer{Text: "✅ Interrupting the current turn and sending all 3 queued messages now."}, ""},
+		"the oldest goes out": {true, []string{"⚡ Interrupt & send all (3)", "🗑 Cancel oldest"}, t3PickOut, ipc.T3TakeOut,
+			ipc.T3Answer{Text: "🗑 Taken out. The agent won't get it."}, ""},
+		"not now": {true, []string{"⚡ Interrupt & send all (3)", "🗑 Cancel oldest"}, t3PickNow, ipc.T3SendAll,
+			ipc.T3Answer{Err: "the agent waits for you; answer its card first"}, "❌ Not sent: the agent waits for you; answer its card first."},
+		"nobody knows": {true, []string{"⚡ Interrupt & send all (3)", "🗑 Cancel oldest"}, t3PickNow, ipc.T3SendAll,
+			ipc.T3Answer{Err: "The connection to T3 ended before it answered", IsUnsure: true}, "❔ The connection to T3 ended before it answered. Check /t3 waiting."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := withSteps(t, nil)
+			holder, _ := x.Routes.Holder(t3TestTopic)
+			route := ipc.RouteID("telegram", t3TestTopic.ChatID, topicPointer(t3TestTopic))
+			asked := make(chan ipc.T3Request, 5)
+			x.answer = func(req ipc.T3Request) ipc.T3Answer {
+				asked <- req
+				return test.answer
+			}
+			raw, _ := json.Marshal(ipc.T3QueuedMsg{Op: ipc.OpT3Queued, Chat: route, RunID: "run:2", Preview: "first", Count: 3, RestartsTurn: test.restarts})
+			before := len(x.ch.sendRepliesSnapshot())
+			x.handleT3Queued(holder, raw)
+			waitUntil(t, "waiting card sent", func() bool { return len(x.ch.sendRepliesSnapshot()) > before })
+			card := x.ch.sendRepliesSnapshot()[before]
+			if card.Text != "⏳ Queued: “first” (+2 more in /t3 waiting)" || !slices.Equal(rowsOf(card), test.rows) {
+				t.Fatalf("the card is %q with %q, want %q", card.Text, rowsOf(card), test.rows)
+			}
+			answers := len(x.taps.answersSnapshot())
+			x.tap(card, test.tap)
+			waitUntil(t, "the tap is answered", func() bool { return len(x.taps.answersSnapshot()) > answers })
+			if got := <-asked; got.Action != test.action || got.Item != "run:2" || got.ThreadID != "thread:1" || got.Chat != route || len(asked) > 0 {
+				t.Errorf("the adapter was asked for %+v", got)
+			}
+			if test.alert == "" {
+				x.waitForCard(t, test.answer.Text)
+				if alert := x.tap(card, test.tap); alert != t3AnswerGone {
+					t.Errorf("a second tap says %q", alert)
+				}
+				return
+			}
+			if got := x.taps.answersSnapshot()[answers]; got.Text != test.alert || !got.ShowAlert {
+				t.Errorf("the tap says %+v, want %q", got, test.alert)
+			}
+			id, _, _ := strings.Cut(strings.TrimPrefix(card.Buttons[0][0].Data, t3CardPrefix), ":")
+			if x.t3CardOf(id) == nil {
+				t.Error("the card is gone")
+			}
+		})
 	}
 }
 

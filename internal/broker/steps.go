@@ -291,7 +291,7 @@ type t3QueuedCard struct {
 	preview      string
 	count        int
 	restartsTurn bool
-	inFlight     bool // guarded by card.mu: true while T3SendNow / T3TakeOut is in flight
+	inFlight     bool // guarded by card.mu: true while T3SendNow / T3SendAll / T3TakeOut is in flight
 	done         bool // guarded by card.mu: true once resolved or dismissed
 }
 
@@ -299,6 +299,7 @@ const (
 	queuedSteerLabel       = "⚡ Steer now"
 	queuedInterruptLabel   = "⚡ Interrupt & send"
 	queuedCancelLabel      = "🗑 Cancel"
+	queuedCancelHeadLabel  = "🗑 Cancel oldest"
 	queuedClosedText       = "⏳ No longer waiting."
 	queuedStillWaitingText = "⏳ Still waiting — use /t3 waiting."
 	queuedGoneErr          = "this message doesn't wait in T3 any more"
@@ -317,15 +318,22 @@ func (c *t3Card) queuedView(id string) (text string, buttons [][]c3types.Button)
 	default:
 		text = "⏳ Queued behind the current turn."
 	}
-	sendLabel := queuedSteerLabel
-	if q.restartsTurn {
+	sendLabel, cancelLabel := queuedSteerLabel, queuedCancelLabel
+	switch {
+	case q.count > 1 && q.restartsTurn:
+		sendLabel = fmt.Sprintf("%s all (%d)", queuedInterruptLabel, q.count)
+	case q.count > 1:
+		sendLabel = fmt.Sprintf("⚡ Steer all now (%d)", q.count)
+	case q.restartsTurn:
 		sendLabel = queuedInterruptLabel
 	}
-	buttons = [][]c3types.Button{{
-		{Text: sendLabel, Data: t3CardPrefix + id + ":" + t3PickNow},
-		{Text: queuedCancelLabel, Data: t3CardPrefix + id + ":" + t3PickOut},
-	}}
-	return text, buttons
+	if q.count > 1 {
+		cancelLabel = queuedCancelHeadLabel // the one that the card shows, and no other
+	}
+	return text, [][]c3types.Button{ // two in a row are cut off on a phone
+		{{Text: sendLabel, Data: t3CardPrefix + id + ":" + t3PickNow}},
+		{{Text: cancelLabel, Data: t3CardPrefix + id + ":" + t3PickOut}},
+	}
 }
 
 func (b *Broker) queuedLock(target RouteKey) *sync.Mutex {
@@ -458,7 +466,7 @@ func (b *Broker) syncQueuedCard(target RouteKey, stub *Stub, msg ipc.T3QueuedMsg
 	}
 }
 
-// actOnQueued promotes or cancels the head queued run on a waiting card. A refusal keeps the card
+// actOnQueued promotes all that a waiting card counts, or cancels its head queued run. A refusal keeps the card
 // alive and clickable with an alert; only success or a run that already left the queue retires it.
 func (b *Broker) actOnQueued(card *t3Card, id, act, runID, callbackID string) {
 	defer recoverGoroutine("broker.actOnQueued")
@@ -481,6 +489,9 @@ func (b *Broker) actOnQueued(card *t3Card, id, act, runID, callbackID string) {
 		ThreadID: card.thread,
 		Item:     runID,
 		Chat:     ipc.RouteID(card.target.Channel, card.target.ChatID, topicPointer(card.target)),
+	}
+	if act == t3PickNow && card.queued.count > 1 {
+		req.Action = ipc.T3SendAll
 	}
 	answer, err := b.askT3(t3ListLimit, req)
 	if err == nil {

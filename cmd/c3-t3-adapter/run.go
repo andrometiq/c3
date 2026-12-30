@@ -106,6 +106,8 @@ type member struct {
 	reports         map[string]report          // of the thread's calls, by their ids (witness.go); under the store's lock
 	queuedNoted     map[string]ipc.T3QueuedMsg // last waiting-card state sent to broker, by chat route; under the store's lock
 	seededQueued    map[string]bool            // queued run IDs already present in the first live snapshot; under the store's lock
+	goneQueued      map[string]bool            // queued run IDs that C3 took out or sent on, until T3 shows it; under the store's lock
+	heldCard        string                     // the chat route whose waiting card stays as it is just now; under the store's lock
 	hasSeenCurrent  bool                       // true once the initial live snapshot has been processed; under the store's lock
 	notedMsgs       map[string]bool            // message IDs dispatched solely from isNoted events; under the store's lock
 	canQueueCard    bool                       // the broker accepts CapabilityT3Queued

@@ -100,6 +100,7 @@ func check(ctx context.Context, parts labParts) (err error) {
 		{"a force stop ends the agent", l.checkForceStop},
 		{"/stop holds back what waits, until the next message", l.checkHeld},
 		{"/t3 waiting sends a queued message now, or never", l.checkWaiting},
+		{"one tap sends all that waits", l.checkSendAll},
 		{"what follows /new stays behind it", l.checkAfterNew},
 		{"/sleep keeps messages until the thread is woken", l.checkSleep},
 		{"/model while asleep, then wake", l.checkModelAsleep},

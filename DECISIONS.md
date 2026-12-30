@@ -301,6 +301,39 @@ deliberate barge-in one prefix away, and the in-memory waiting card makes
 promoting or cancelling the next queued message one tap without introducing a
 durable sent-message store.
 
+**Amended 2026-12-30:** one tap sends everything the card counts, and each
+button has a row of its own.
+
+- With two or more messages waiting, promote reads **⚡ Interrupt & send all
+  (N)** or **⚡ Steer all now (N)** and asks the adapter for `T3SendAll`. Cancel
+  reads **🗑 Cancel oldest** and still takes out only the message that the card
+  shows. With one message the labels and `T3SendNow` stay as they were, and so do
+  the buttons of `/t3 waiting`, which are about one message each.
+- T3 has no command that sends several queued messages, and promoting them one
+  by one restarts Antigravity and ACP agents each time. So the adapter makes one
+  message of them, in the first: `queued-run.edit` gives it everybody's words in
+  order under their `[msg N]` numbers, one C3 note about all of them, and all
+  files. Only when T3 has that does `queued-run.cancel` take out the others, and
+  `queued-message.promote-to-steer` sends the first (`queued-run.start` if the
+  turn ended meanwhile). Whatever fails between, each message is still in T3's
+  queue or in the first one; a second tap goes on from there and puts nothing in
+  twice.
+- What the card doesn't count is never taken along: a guest's or a page's
+  message, one from another chat or typed in T3, one T3 holds back, a tap or a
+  reaction. All preconditions of a single promote are checked for all of them
+  before anything changes, and again before the promote.
+- A message that would lose something in another ends the group: a slash command
+  or a fresh start, one with another model, one whose C3 note was removed in T3's
+  window, or one that would go past a limit of T3's (120,000 characters, 100
+  files, 80 MiB of images, a note of 64,000). Those before it go in, the answer
+  says how many, and the rest get a new card.
+- While this runs, the adapter leaves the card alone, so its steps don't post
+  cards of their own.
+
+**Why:** three queued follow-ups took three taps and three restarts of the
+agent, each cutting off work on the one before. Two buttons in one row were cut
+off on phones.
+
 ## D065: Pragmatic minor vs. patch release versioning
 
 **Date:** 2026-12-28

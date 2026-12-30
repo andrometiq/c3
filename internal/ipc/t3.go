@@ -55,6 +55,7 @@ const (
 	T3Waiting  = "waiting"  // the same of the messages in T3's queue for ThreadID, the next first
 	T3Changes  = "changes"  // list the files of the last run that changed any, or tell the diff of Item; Chat is where it will be read
 	T3SendNow  = "send-now" // have Item, one of those, go in now
+	T3SendAll  = "send-all" // and all others that T3QueuedMsg counted with it, as one message
 	T3TakeOut  = "take-out" // or never
 )
 

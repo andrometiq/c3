@@ -76,17 +76,50 @@ func (l *lab) checkHeld() error {
 	return l.expectInTurn(1, "SECOND", "THIRD")
 }
 
+// inQueue are the runs that wait in T3 for topic 1.
+func (l *lab) inQueue() (runs []string) {
+	for id, run := range l.view(1).runs {
+		if run.Status == "queued" {
+			runs = append(runs, id)
+		}
+	}
+	return runs
+}
+
+// checkSendAll has one tap on the waiting card send three messages into the turn at work, the first with a file. The agent
+// can only answer right if it has them all, in order.
+func (l *lab) checkSendAll() error {
+	err := l.startSleep(1, 40, "RESTED")
+	for i, say := range []func(){
+		func() { l.bot.Sends(1, "The first word is in this file.", "first.txt", "KESTREL") },
+		func() { l.bot.Says(1, "The second word is PLOVER.") },
+		func() {
+			l.bot.Says(1, "Once the command has ended, reply with the first word and then the second one, and nothing else.")
+		},
+	} {
+		say()
+		err = errors.Join(err, l.waitFor("the message waits", func() bool { return len(l.inQueue()) > i }))
+	}
+	waiting := l.inQueue()
+	if err = errors.Join(err, l.taps("Steer all now (3)"), l.sees("✅ Sending all 3 queued messages into the turn at work."),
+		l.waitFor("the queue is empty", func() bool { return len(l.inQueue()) == 0 }), l.expectInTurn(1, "KESTREL", "PLOVER"), l.catchUp()); err != nil {
+		return err
+	}
+	for _, id := range waiting {
+		if status := l.view(1).runs[id].Status; status != "cancelled" {
+			return fmt.Errorf("a message got a turn of its own: %s is %s", id, status)
+		}
+	}
+	if l.bot.Shows(1, "Steer") {
+		return errors.New("a waiting card is left")
+	}
+	return nil
+}
+
 // checkWaiting has messages wait in T3's queue behind one that starts a fresh session. One goes into the turn at work, two go
 // away, and one begins a turn.
 func (l *lab) checkWaiting() error {
-	inQueue := func() (count int) {
-		for _, run := range l.view(1).runs {
-			if run.Status == "queued" {
-				count++
-			}
-		}
-		return count
-	}
+	inQueue := func() int { return len(l.inQueue()) }
 	err := l.startSleep(1, 100, "NEVER")
 	for i, text := range []string{"/new Say WALRUS.", "Say PELICAN too.", "Say OTTER.", "Say LYNX."} {
 		l.bot.Says(1, text)
