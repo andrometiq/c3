@@ -298,6 +298,74 @@ func TestThreads_AreNeverTakenForTheSessionOfATerminal(t *testing.T) {
 	}
 }
 
+// An agent in T3 names its thread. That one is meant then, whatever else shares its pid or its folder.
+func TestThreads_ANamedOneIsTheCallersSession(t *testing.T) {
+	fc := &fakeChannel{}
+	b := brokerWithChannel(t, mfWithTelegram(), fc)
+	defer b.Shutdown()
+	featureX := int64(412)
+	one, terminal := connectThread(t, b, "one"), connectThread(t, b, "")
+	connectThread(t, b, "two") // these two have no chat
+	connectThread(t, b, "three")
+	if got := attachThread(t, one, ipc.AttachReq{Name: "c3", Replay: true}); !got.OK {
+		t.Fatalf("attach: %+v", got)
+	}
+	if got := attachThread(t, terminal, ipc.AttachReq{TopicID: &featureX, Group: "work", Replay: true}); !got.OK {
+		t.Fatalf("attach: %+v", got)
+	}
+
+	asks := connectThread(t, b, "caller")
+	answer := func(request any, want ipc.Op, reply any) {
+		t.Helper()
+		if err := asks.WriteJSON(request); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(readOp(t, asks, want), reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const inTerminal, unattached = "feature-x", ""
+	for name, test := range map[string]struct {
+		pid          int
+		cwd, thread  string
+		topic, marks string // where the ping goes, and which session is marked as this one: a thread, or "-" for none
+	}{
+		"a thread with a chat":                     {os.Getpid(), "/work", "one", "c3", "one"},
+		"it without a pid":                         {0, "/work", "one", "c3", "one"},
+		"a thread without one":                     {os.Getpid(), "/work", "two", unattached, "two"},
+		"another, without a pid":                   {0, "/work", "three", unattached, "three"},
+		"a thread that C3 doesn't serve":           {0, "/work", "four", unattached, "-"},
+		"it, with C3's own adapter below that pid": {os.Getpid(), "/elsewhere", "four", inTerminal, ""},
+		"a terminal":                               {os.Getpid(), "/work", "", inTerminal, ""},
+		"a terminal without a pid":                 {0, "/work", "", inTerminal, "-"},
+	} {
+		sent := len(fc.sendRepliesSnapshot())
+		var pinged ipc.PingThisSessionReplyMsg
+		answer(ipc.PingThisSessionReq{Op: ipc.OpPingThisSession, PID: test.pid, CWD: test.cwd, Thread: test.thread}, ipc.OpPingThisSessionReply, &pinged)
+		if pinged.OK != (test.topic != unattached) || pinged.Topic != test.topic || !pinged.OK && !strings.Contains(pinged.Err, "this T3 thread has no chat") {
+			t.Errorf("%s: the ping says %+v, want the topic %q", name, pinged, test.topic)
+		}
+		if test.topic == "c3" && !strings.Contains(pinged.SentText, "Thread `one`") {
+			t.Errorf("%s: the ping doesn't name the thread: %q", name, pinged.SentText)
+		}
+		if got := len(fc.sendRepliesSnapshot()) - sent; got != len(slices.DeleteFunc([]string{test.topic}, func(topic string) bool { return topic == unattached })) {
+			t.Errorf("%s: %d messages were sent", name, got)
+		}
+
+		var list ipc.ListSessionsReplyMsg
+		answer(ipc.ListSessionsReq{Op: ipc.OpListSessions, PID: test.pid, CWD: test.cwd, Thread: test.thread}, ipc.OpListSessionsReply, &list)
+		var marked []string
+		for _, entry := range list.Sessions {
+			if entry.IsThisSession {
+				marked = append(marked, entry.Thread)
+			}
+		}
+		if want := slices.DeleteFunc([]string{test.marks}, func(thread string) bool { return thread == "-" }); !slices.Equal(marked, want) {
+			t.Errorf("%s: %q are marked, want %q", name, marked, want)
+		}
+	}
+}
+
 func TestThreads_OfOneProcessCannotSettleEachOthersCard(t *testing.T) {
 	key := RouteKey{Channel: "telegram", ChatID: 42}
 	b, _, _, _ := bindingBroker(t, key)

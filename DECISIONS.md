@@ -169,7 +169,11 @@ risking duplicate approval cards or duplicate chat replies.
   mark of C3's. A file without it in the same place is never replaced or
   removed; the profile is skipped with a warning. Links are not followed.
 - `attach`, `detach` and `output` stay out of `AgyT3Tools`; the skills that name
-  them add no permission.
+  them add no permission. `topics` is in it: it only reads the list. The
+  adapter gives that only to a run that the user began, as `attach` does, because
+  it names the user's other projects: a guest, a page, a schedule or another agent
+  doesn't get it. As with the rest of the set, only a live thread with a confirmed
+  route has it without a card; in one that has no chat, T3 asks.
 
 ## D067: Owner-only "Allow for session" on T3 approval cards
 
@@ -882,10 +886,12 @@ plugin's rules file.
   `internal/mode/modetest` now says which surface has which piece; a piece that
   is missing without a reason there fails the tests of that surface.
 - **The rules go again** with the chat's next message once they differ from the
-  ones that the agent has (an update, a guest), and after a compaction. C3 keeps
-  a digest for each chat, and the last compaction by T3's number for it, so that
-  a restart or a snapshot doesn't repeat them. Whether the agent has C3's tools
-  stays out of the digest, because a restart forgets it.
+  ones that the agent has (an update, a guest), and after a compaction that T3
+  reports. Claude Code and Codex tell T3 of theirs; Antigravity doesn't, and has
+  its plugin's rules file for that (D068). C3 keeps a digest for each chat, and
+  the last compaction by T3's number for it, so that a restart or a snapshot
+  doesn't repeat them. Whether the agent has C3's tools stays out of the digest,
+  because a restart forgets it.
 - **Boards** keep only their own rules (`channel.BoardRules`): they show plain
   text.
 

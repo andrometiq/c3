@@ -275,6 +275,22 @@ func (p t3AgyPlugin) isForeign() bool {
 	return isThere && !bytes.Contains(hooks, []byte("agy-pretooluse-hook"))
 }
 
+// blockedBy says why C3 won't write the plugin there, nil if nothing is in its way.
+func (p t3AgyPlugin) blockedBy(files []t3AgyFile) error {
+	if p.odd != nil {
+		return p.odd
+	}
+	if p.isForeign() {
+		return fmt.Errorf("%s does not belong to C3", p.dir)
+	}
+	for _, file := range files {
+		if data, isThere := p.found[file.path]; isThere && !file.isOwn(data) {
+			return fmt.Errorf("%s is not C3's; move it elsewhere", filepath.Join(p.dir, filepath.FromSlash(file.path)))
+		}
+	}
+	return nil
+}
+
 // isCurrent says whether the profile has all of the plugin as this version of C3 writes it.
 func (p t3AgyPlugin) isCurrent(files []t3AgyFile) bool {
 	return !slices.ContainsFunc(files, func(file t3AgyFile) bool {
@@ -287,16 +303,8 @@ func (p t3AgyPlugin) isCurrent(files []t3AgyFile) bool {
 // touches nothing if a file in the way isn't C3's.
 func installT3AgyPlugin(profile string, files []t3AgyFile) error {
 	plugin, err := readT3AgyPlugin(profile, files)
-	if err = cmp.Or(err, plugin.odd); err != nil {
+	if err = cmp.Or(err, plugin.blockedBy(files)); err != nil {
 		return err
-	}
-	if plugin.isForeign() {
-		return fmt.Errorf("%s does not belong to C3", plugin.dir)
-	}
-	for _, file := range files {
-		if data, isThere := plugin.found[file.path]; isThere && !file.isOwn(data) {
-			return fmt.Errorf("%s is not C3's; move it elsewhere", filepath.Join(plugin.dir, filepath.FromSlash(file.path)))
-		}
 	}
 	dir, err := ensureRealDir(profile, "config", "plugins", t3AgyPluginName)
 	if err != nil {
@@ -447,10 +455,15 @@ func t3AgyHooksState(t3Home, adapterPath string) string {
 	if err != nil {
 		return err.Error()
 	}
-	safe, installed := 0, 0
+	safe, installed, blocked := 0, 0, 0
 	for _, profile := range profiles {
 		plugin, err := readT3AgyPlugin(profile, files)
 		if err = cmp.Or(err, plugin.odd); err != nil {
+			warnings = append(warnings, err.Error())
+			continue
+		}
+		if err := plugin.blockedBy(files); err != nil { // `t3 on` leaves it alone too, so only the user can help
+			blocked++
 			warnings = append(warnings, err.Error())
 			continue
 		}
@@ -461,6 +474,8 @@ func t3AgyHooksState(t3Home, adapterPath string) string {
 	}
 	var summary string
 	switch {
+	case safe == 0 && blocked > 0:
+		summary = fmt.Sprintf("kept out of %d profile(s)", blocked)
 	case safe == 0:
 		summary = "no safe Antigravity profiles found"
 	case installed == safe:

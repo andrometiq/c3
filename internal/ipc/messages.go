@@ -1098,10 +1098,15 @@ type GuestReply struct {
 // ancestors exited). The broker scans live stubs for one whose CWD
 // matches AND which holds at least one route; that stub's output claim is the
 // target of the ping reply.
+//
+// Thread: the T3 thread that the client runs for, if any. Its live session is
+// the target then, before PID, and CWD is no fallback: T3's threads share one
+// process and often a folder.
 type PingThisSessionReq struct {
-	Op  Op     `json:"op"` // = OpPingThisSession
-	PID int    `json:"pid,omitempty"`
-	CWD string `json:"cwd"`
+	Op     Op     `json:"op"` // = OpPingThisSession
+	PID    int    `json:"pid,omitempty"`
+	CWD    string `json:"cwd"`
+	Thread string `json:"thread,omitempty"`
 }
 
 // PingThisSessionReplyMsg is the broker's response to PingThisSessionReq.
@@ -1131,10 +1136,14 @@ type PingThisSessionReplyMsg struct {
 // currently consumed by the broker — included for parity with the
 // other transient-client requests and for future
 // "match by cwd when PID walk fails" extensions.
+//
+// Thread: the T3 thread that the client runs for, if any. Its live session is
+// tagged then, and no other.
 type ListSessionsReq struct {
-	Op  Op     `json:"op"` // = OpListSessions
-	PID int    `json:"pid,omitempty"`
-	CWD string `json:"cwd,omitempty"`
+	Op     Op     `json:"op"` // = OpListSessions
+	PID    int    `json:"pid,omitempty"`
+	CWD    string `json:"cwd,omitempty"`
+	Thread string `json:"thread,omitempty"`
 }
 
 // ListSessionsReplyMsg is the broker's response to ListSessionsReq.
@@ -1165,9 +1174,9 @@ type SessionEntry struct {
 	// for a regular topic, "dm" for a DM route, "topic-<id>" when the
 	// route refers to an unknown topic id, or "" when the stub holds no routes.
 	AttachedTo string `json:"attached_to,omitempty"`
-	// IsThisSession is true when the stub's PID matches the calling
-	// client's PPID-walk seed — i.e. the user pressed enter on
-	// `/c3:sessions` from THIS terminal.
+	// IsThisSession is true when the stub serves the T3 thread that the
+	// calling client named, or its PID matches the client's PPID-walk seed —
+	// i.e. the user pressed enter on `/c3:sessions` from THIS terminal.
 	IsThisSession bool `json:"is_this_session,omitempty"`
 }
 

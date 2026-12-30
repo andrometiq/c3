@@ -447,7 +447,8 @@ func (b *Broker) Drain(spec DrainSpec) (DrainResult, error) {
 // like the organic hold path (worker.go CanRenderPush).
 //
 // A T3 thread's holder is its adapter, which fetches by itself and leaves such
-// an event out. It gets the word to look at the queue instead (tellToLook).
+// an event out. It gets the word to look at the queue instead (tellToLook). If it
+// can't get that now, the topic's notice says that the messages come by themselves.
 //
 // No live holder / render-incapable / write failed → ONE drain-notice to the
 // target topic via the channel's SendReply (the worker.go held-notice shape).
@@ -459,7 +460,7 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 		return
 	}
 	holder, held := b.Routes.Holder(spec.Target)
-	if held && holder.CLI == "t3" && holder.IsAlive() && b.tellToLook(holder) {
+	if held && holder.CLI == "t3" && holder.IsAlive() && !b.prompts.draining.Load() && b.tellToLook(holder) {
 		res.NudgeSent = true
 		log.Printf("drain nudge dst=%s told thread %q to look (%d drained in)", res.TargetKey, holder.Thread, landed)
 		return
@@ -494,6 +495,13 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 		t := spec.Target.TopicID
 		topicID = &t
 	}
+	advice := "Attach & run fetch_queue to recover."
+	if held && holder.CLI == "t3" { // its agent has no fetch_queue, and its adapter looks as the thread wakes or as it connects again
+		advice = "The T3 thread here gets them by itself."
+		if b.isAsleep(holder) {
+			advice = "The T3 thread here gets them once you wake it."
+		}
+	}
 	// MarkupNone: SourceName is a topic name any group member with rename
 	// rights controls — it must render as inert plain text, never as live
 	// Telegram markdown from the trusted bot (an empty Markup would default to
@@ -501,8 +509,8 @@ func (b *Broker) drainAdvisory(spec DrainSpec, res *DrainResult) {
 	if _, serr := b.sendNotice(c3types.ReplyArgs{
 		Channel: spec.Target.Channel, ChatID: spec.Target.ChatID, TopicID: topicID,
 		Markup: c3types.MarkupNone,
-		Text: fmt.Sprintf("↩︎ %d drained in from «%s» — %d total queued. Attach & run fetch_queue to recover.",
-			landed, res.SourceName, res.TargetPending),
+		Text: fmt.Sprintf("↩︎ %d drained in from «%s» — %d total queued. %s",
+			landed, res.SourceName, res.TargetPending, advice),
 	}); serr != nil {
 		log.Printf("drain notice dst=%s: send failed: %v (queue is still truth; attach will advertise the backlog)", res.TargetKey, serr)
 		return

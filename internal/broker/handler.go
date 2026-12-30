@@ -1510,7 +1510,9 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 	// requiring a held route; the c3-broker-cli stub never attaches.
 	//
 	// Three-tier match (FIX 2, 2026-06-04), shared with /c3:sessions via
-	// stubMatchesPID:
+	// stubMatchesPID. A T3 thread that the caller names comes before all of
+	// them (threadStub): its stub has the pid of T3's adapter, which no walk
+	// from the agent reaches, and a terminal session can share its folder.
 	//
 	//  Tier 1 (primary, PID): if the caller supplied a PID hint (its
 	//  best-effort walk up the PPID chain — see proctree.BestEffortCallerPID),
@@ -1540,7 +1542,14 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 	candidateCount := 0
 	matchRule := "none"
 	pidIdentifiedUnattached := false
-	if req.PID != 0 {
+	if s := b.threadStub(req.Thread); s != nil {
+		if len(s.Routes()) == 0 {
+			_ = conn.WriteJSON(ipc.PingThisSessionReplyMsg{Op: ipc.OpPingThisSessionReply, OK: false, Err: threadNotAttached})
+			return
+		}
+		target, candidateCount, matchRule = s, 1, "thread"
+	}
+	if target == nil && req.PID != 0 {
 		for _, s := range b.Stubs.Snapshot() {
 			rule, ok := b.stubMatchesPID(s, req.PID)
 			if !ok {
@@ -1572,7 +1581,12 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 		return
 	}
 	// Tertiary CWD fallback: only when the PID hint was absent, or matched nothing
-	// at all (attached or not) — never after a positive but unattached PID match.
+	// at all (attached or not) — never after a positive but unattached PID match,
+	// and never for a T3 thread, whose folder says nothing about it.
+	if target == nil && req.Thread != "" {
+		_ = conn.WriteJSON(ipc.PingThisSessionReplyMsg{Op: ipc.OpPingThisSessionReply, OK: false, Err: threadNotAttached})
+		return
+	}
 	if target == nil {
 		for _, s := range b.Stubs.Snapshot() {
 			if len(s.Routes()) == 0 {
@@ -1596,8 +1610,8 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 			matchRule, target.ConnID, target.PID, target.CWD)
 	}
 	if target != nil {
-		log.Printf("ping: matched by %s (req.pid=%d → conn=%d pid=%d cwd=%q)",
-			matchRule, req.PID, target.ConnID, target.PID, target.CWD)
+		log.Printf("ping: matched by %s (req.pid=%d req.thread=%q → conn=%d pid=%d cwd=%q)",
+			matchRule, req.PID, req.Thread, target.ConnID, target.PID, target.CWD)
 	}
 	if target == nil {
 		_ = conn.WriteJSON(ipc.PingThisSessionReplyMsg{
@@ -1650,6 +1664,21 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 	})
 }
 
+// threadNotAttached answers a ping for a T3 thread that has no chat.
+const threadNotAttached = "this T3 thread has no chat; send /t3 in a topic to connect one, or ask the thread's agent to"
+
+// threadStub returns the live session of a T3 thread, the newest if a reconnect
+// left two, and nil if thread is empty or C3 doesn't serve it.
+func (b *Broker) threadStub(thread string) *Stub {
+	var newest *Stub
+	for _, s := range b.Stubs.Snapshot() {
+		if thread != "" && s.CLI == "t3" && s.Thread == thread && s.IsAlive() && (newest == nil || s.ConnID > newest.ConnID) {
+			newest = s
+		}
+	}
+	return newest
+}
+
 // stubMatchesPID reports whether the stub corresponds to the caller's
 // resolved CLI session pid (reqPID), and names the rule that matched. A stub
 // matches when EITHER:
@@ -1663,8 +1692,8 @@ func (b *Broker) handlePingThisSession(conn *ipc.Conn, raw []byte) {
 //     makes /c3:ping and /c3:sessions work for Claude stubs.
 //
 // reqPID==0 never matches (caller had no usable hint), and neither does a stub
-// that serves one thread of its process: the caller names none. The shared resolver is
-// proctree.CLISessionPID by default; injectable for tests.
+// that serves one thread of its process: only its name finds it (threadStub).
+// The shared resolver is proctree.CLISessionPID by default; injectable for tests.
 func (b *Broker) stubMatchesPID(s *Stub, reqPID int) (rule string, ok bool) {
 	if reqPID == 0 || s.Thread != "" {
 		return "", false
@@ -1710,10 +1739,14 @@ func pingText(stub *Stub, label string) string {
 		cli = "cli"
 	}
 	ts := time.Now().UTC().Format(time.RFC3339)
-	if cwd == "" {
-		return fmt.Sprintf("📍 c3-ping — %s attached to **%s** · pid %d · %s", cli, label, stub.PID, ts)
+	which := fmt.Sprintf("PID %d", stub.PID)
+	if stub.Thread != "" { // T3's threads all have the pid of its adapter
+		which = fmt.Sprintf("Thread `%s`", stub.Thread)
 	}
-	return fmt.Sprintf("📍 c3-ping\n📁 `%s`\n🤖 `%s` → **%s**\nPID %d · %s", cwd, cli, label, stub.PID, ts)
+	if cwd == "" {
+		return fmt.Sprintf("📍 c3-ping — %s attached to **%s** · %s · %s", cli, label, which, ts)
+	}
+	return fmt.Sprintf("📍 c3-ping\n📁 `%s`\n🤖 `%s` → **%s**\n%s · %s", cwd, cli, label, which, ts)
 }
 
 // handleListSessions returns a snapshot of every live adapter stub
@@ -1733,6 +1766,7 @@ func (b *Broker) handleListSessions(conn *ipc.Conn, raw []byte) {
 	_ = json.Unmarshal(raw, &req)
 
 	snap := b.Stubs.Snapshot()
+	ownThread := b.threadStub(req.Thread)
 	entries := make([]ipc.SessionEntry, 0, len(snap))
 	for _, s := range snap {
 		// The transient sessions/topics/status/pair CLI connections
@@ -1773,11 +1807,14 @@ func (b *Broker) handleListSessions(conn *ipc.Conn, raw []byte) {
 			}
 			e.AttachedTo = strings.Join(labels, ", ")
 		}
-		// "you are here" marker. Same PID-match as /c3:ping (FIX 2,
-		// 2026-06-04): direct stub.PID equality OR the stub's CLI-session
-		// ancestor pid (so a Claude stub registered under its adapter pid is
-		// marked when the caller resolved the real claude pid).
-		if _, ok := b.stubMatchesPID(s, req.PID); ok {
+		// "you are here" marker. As in /c3:ping, the caller's T3 thread comes
+		// first. Else the same PID-match (FIX 2, 2026-06-04): direct stub.PID
+		// equality OR the stub's CLI-session ancestor pid (so a Claude stub
+		// registered under its adapter pid is marked when the caller resolved
+		// the real claude pid).
+		if ownThread != nil {
+			e.IsThisSession = s == ownThread
+		} else if _, ok := b.stubMatchesPID(s, req.PID); ok {
 			e.IsThisSession = true
 		}
 		entries = append(entries, e)

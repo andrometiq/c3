@@ -59,3 +59,16 @@ func TestPingText_EmptyCWD_FriendlyFallback(t *testing.T) {
 		t.Errorf("pingText should still name the topic; got:\n%s", got)
 	}
 }
+
+// T3's threads share a pid, so theirs is named with a folder and without one.
+func TestPingText_NamesAThread(t *testing.T) {
+	for _, cwd := range []string{"", t.TempDir()} {
+		got := pingText(&Stub{CLI: "t3", PID: 4242, CWD: cwd, Thread: "thread-1"}, "proj")
+		if !strings.Contains(got, "Thread `thread-1`") || strings.Contains(got, "4242") || !strings.Contains(got, "**proj**") {
+			t.Errorf("in the folder %q it reads:\n%s", cwd, got)
+		}
+	}
+	if got := pingText(&Stub{CLI: "claude", PID: 4242}, "dm"); !strings.Contains(got, "PID 4242") {
+		t.Errorf("without a folder and a thread it reads:\n%s", got)
+	}
+}

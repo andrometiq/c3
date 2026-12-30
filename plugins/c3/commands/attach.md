@@ -29,7 +29,7 @@ If the response is **needs_confirmation** with proposal action:
 **In T3 Code** the plugin's own tools are off, and `mcp__c3_t3__attach` differs in three points:
 
 - Another Telegram topic takes the place of the one that the thread had; its web chat and boards stay. Nothing becomes "the output": each answer goes to the chat that asked.
-- There is no `topics` tool. If the list says that there are more topics, the user can name any of them.
+- If the list says that there are more topics, the user can name any of them; `mcp__c3_t3__topics`, there in place of `mcp__plugin_c3_c3__topics`, lists all.
 - T3 may ask the user before the call, as only they decide which chats a thread has.
 
 For successful attach: just display the broker's response. No extra commentary.

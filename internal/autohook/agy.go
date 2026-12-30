@@ -92,8 +92,9 @@ func RunAgyPreToolUse(stdin io.Reader, stdout io.Writer, socketPath string, atta
 	runAgyPreToolUseWithWriter(stdin, w, socketPath, env)
 }
 
-// RunAgyT3PreToolUse implements `c3-broker agy-pretooluse-hook --t3` for C3's
-// hooks-only c3-t3 Antigravity plugin installed in T3 Code profiles. It ALWAYS
+// RunAgyT3PreToolUse implements `c3-broker agy-pretooluse-hook --t3` for the
+// hook in C3's c3-t3 Antigravity plugin (hooks, rules and skills; no MCP
+// server) installed in T3 Code profiles. It ALWAYS
 // stays on the T3 path (never falling back to standalone Antigravity Telegram
 // approval cards or denies), even if ANTIGRAVITY_APP_DATA_DIR is absent from
 // hook subprocesses.

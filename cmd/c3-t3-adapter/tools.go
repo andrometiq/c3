@@ -195,7 +195,8 @@ const (
 	cutOffText      = "C3 was interrupted during this call, so it may or may not have been done. Don't do it again; write here what you wanted to say."
 	notOperatorText = "Nothing was done: only the user can connect this thread to a chat, disconnect it, or choose where answers go, by asking for it themselves in T3 or in the chat. A guest's message, a page's script, a schedule or another agent can't."
 	notWatchingText = "Nothing was done: only a turn that the user began, in T3 or in the chat, can make or stop a watch. A guest's message, a page's script, a schedule, another watch or another agent can't. list and read work."
-	moreTopicsText  = "\nThere are more topics than these. The user can name any of them."
+	notListedText   = "Nothing was listed: the topics name the user's other projects, so only a turn that the user began, in T3 or in the chat, gets them. A guest's message, a page's script, a schedule or another agent doesn't."
+	moreTopicsText  = "\nThere are more topics than these. The user can name any of them, and the `topics` tool lists all."
 	webAskText      = "Nothing was asked: the user wrote in the web chat, which shows no buttons. Use your own question tool, whose questions come there in words, or send the question and its choices with reply and end your turn: the next message is the answer."
 	webAddedText    = "Each answer goes to the chat that asked, so this changes nothing for the others."
 	noOutputText    = "Nothing was changed: %s can't get all answers. Only the web chat can, or a Telegram chat without guests."
@@ -218,7 +219,7 @@ func newTools(host host, proc hostid.Proc) *tools {
 var chatTools = map[string]bool{"reply": true, "ask": true, "poll": true, "edit_message": true}
 
 // readTools change nothing, so a call that was cut off can be made again.
-var readTools = map[string]bool{"download_attachment": true, "upload_link": true, "retranscribe": true}
+var readTools = map[string]bool{"download_attachment": true, "upload_link": true, "retranscribe": true, "topics": true}
 
 func schema(properties map[string]any, required ...string) map[string]any {
 	schema := map[string]any{"type": "object", "properties": properties}
@@ -247,6 +248,7 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 	no := false
 	adds := &mcp.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &no}
 	changes := &mcp.ToolAnnotations{OpenWorldHint: &no}
+	reads := &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &no, OpenWorldHint: &no}
 	// A chat may have guests, and a file sent there has left the house.
 	replies := &mcp.ToolAnnotations{DestructiveHint: &no}
 	tools := []*mcp.Tool{
@@ -271,6 +273,7 @@ func agentTools(caps *c3types.Capabilities) []*mcp.Tool {
 			InputSchema: schema(map[string]any{"file_id": property("string", "")}, "file_id")},
 		{Name: "upload_link", Annotations: adds, Description: mcptools.UploadLinkDescription, InputSchema: schema(map[string]any{})},
 		{Name: "watch", Annotations: changes, Description: mcptools.WatchDescription, InputSchema: mcptools.WatchToolSchema()},
+		{Name: "topics", Annotations: reads, Description: "List known Telegram topics across all groups, with claim state.", InputSchema: schema(map[string]any{})},
 		{Name: "attach", Annotations: changes, Description: "Connect this T3 thread to a Telegram topic, when the user asks for it: its messages then come here. It can have the web chat beside that, with expr `+web`: a page on which the user writes or speaks and hears the answers (on-the-go mode). And boards, with `+board:<name>`: live pages at a link, on which the user comments part by part (a Magic Link is one). Without arguments it takes the thread's own topic again, or lists topics to choose from.",
 			InputSchema: schema(map[string]any{
 				"expr":     property("string", "The topic as the user named it, or `+web` or `+board:<name>`."),
@@ -348,6 +351,12 @@ func run(ctx context.Context, thread agentThread, tool string, args map[string]a
 	}
 	if tool == "attach" {
 		return attach(ctx, thread, args)
+	}
+	if tool == "topics" { // a thread without a chat needs it most
+		if !now.IsByOperator { // attach lists them only for such a run too
+			return adaptercore.ErrorResult(notListedText)
+		}
+		return session.Topics(ctx, thread.Conn())
 	}
 	if len(now.Chats) == 0 {
 		return adaptercore.ErrorResult(apartText)

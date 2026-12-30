@@ -17,7 +17,7 @@ T3 may ask the user to allow the call. That is meant to be so.
 
 If the result asks for a choice, nothing is connected yet. Never choose for the user:
 
-- **A list of topics:** ask with your question tool, with exactly the choices listed, then make the call that stands beside the one they chose. If C3 says that there are more topics, tell them that they can name any of them.
+- **A list of topics:** ask with your question tool, with exactly the choices listed, then make the call that stands beside the one they chose. If C3 says that there are more topics, tell them that they can name any of them; the `topics` tool lists all.
 - **A topic to create, one of the same name in another group, a topic called "dm", or a chat that another session has:** ask, and say what the result says about it, such as which session has the chat. Only after their yes call `attach` again as the result says (`create: true`, `steal: true`, `topic_id`, …).
 
 Then say in one line what the result says. The chat's messages come to this thread by themselves from now on: there is nothing to arm, to register or to fetch.

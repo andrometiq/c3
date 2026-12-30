@@ -39,8 +39,7 @@ call; and every new call to T3 gets a step in `c3-t3-adapter check`.
    for a new T3 version.
 2. **Start threads.** Agent, model, mode and worktree for a new thread, and the first thread of a fresh T3: today a new
    thread takes the project's or another thread's model, in the project's own folder.
-3. **Small tools,** beside any other step: `topics`, `output` and `fetch_queue`, the output modes and
-   dictation in parts, `/c3:ping` and `/c3:sessions` for threads, files over 50 MB.
+3. **Small tools,** beside any other step: `fetch_queue`, the output modes and dictation in parts, files over 50 MB.
 4. **See the work.** Work at the desk and plan mode; then undo and fork; then compacting by itself and a cap on cost.
 5. **Time, and agents among themselves:** `ROADMAP.md`, "Agents and watches".
 6. **C3's tools for Cursor, Grok Build and OpenCode.** T3 has to name the thread that calls; its makers have changed

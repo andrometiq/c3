@@ -314,7 +314,7 @@ func TestT3AgyPluginHasRulesAndSkillsForT3(t *testing.T) {
 	files := filesBelow(t, dir)
 
 	wants := []string{"hooks.json", "plugin.json", "rules/AGENTS.md"}
-	for _, name := range []string{"attach", "board", "build", "detach", "magic-link", "off-the-go", "on-the-go", "output", "pair", "reload-config", "sessions", "setup", "status", "update"} {
+	for _, name := range []string{"attach", "board", "build", "detach", "magic-link", "off-the-go", "on-the-go", "output", "pair", "ping", "reload-config", "sessions", "setup", "status", "topics", "update"} {
 		wants = append(wants, "skills/c3-"+name+"/SKILL.md")
 	}
 	for _, sample := range []string{"options.html", "screens.html"} {
@@ -351,16 +351,16 @@ func TestT3AgyPluginHasRulesAndSkillsForT3(t *testing.T) {
 	rules := files["rules/AGENTS.md"]
 	for _, want := range []string{
 		"It applies only to a thread with a chat", "`c3-chat`", "In any other thread leave this file and C3's tools aside",
-		"never call `attach`, `reply` or `fetch_queue` unless the task tells you to",
+		"never call `attach` or `reply` unless the task tells you to",
 		"Follow the chat's own `rules`", "write your crisp answer here as your last message", "exactly `[📎 file](/abs/path)`",
-		"again after your context was compacted", "`c3-board` skill",
+		"again only when C3 changes them", "what you still have after your context was compacted", "`c3-board` skill",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("the rules lack %q", want)
 		}
 	}
 	modetest.Check(t, modetest.T3AgyRules, rules)
-	for _, wrong := range []string{"makes web the output", "answered at the laptop"} {
+	for _, wrong := range []string{"makes web the output", "answered at the laptop", "fetch_queue", "\"Spoken replies ON\" notice"} {
 		if strings.Contains(rules, wrong) {
 			t.Errorf("the rules have the terminal's %q", wrong)
 		}
@@ -477,6 +477,14 @@ func TestT3AgyPluginNeverReplacesAFileOfTheUsers(t *testing.T) {
 			}
 			if got := filesBelow(t, dir); !maps.Equal(got, before) {
 				t.Errorf("the plugin has now %q", got)
+			}
+			blocked := filepath.Join(dir, filepath.FromSlash(name)) + " is not C3's; move it elsewhere"
+			if got := t3AgyHooksState(home, ""); got != "kept out of 1 profile(s) ("+blocked+")" {
+				t.Errorf("the state is %q", got)
+			}
+			agyProfile(t, home, "two") // `t3 on` can help this one
+			if got := t3AgyHooksState(home, ""); got != "missing or outdated in 1 of 1 profile(s); `c3-broker t3 on` puts them back ("+blocked+")" {
+				t.Errorf("with another profile the state is %q", got)
 			}
 			if removed, warnings, err := removeT3AgyHooks(home); err != nil || removed != 1 || len(warnings) != 1 {
 				t.Errorf("removed from %d, %q, %v", removed, warnings, err)

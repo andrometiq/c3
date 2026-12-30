@@ -91,12 +91,36 @@ func hasOwnTerminal(processes []Process, t3 Process) bool {
 // among its parents, with no terminal between. A CLI that a person starts in T3's
 // terminal isn't.
 func (p Proc) IsInsideT3(pid int) bool {
+	below, t3 := p.belowT3(pid)
+	return len(below) > 0 && !hasOwnTerminal(below, t3)
+}
+
+// IsStartedByT3 reports whether T3 itself started what process pid is or runs for:
+// T3 is among its parents, and the one right below T3, or below its launcher, has
+// no terminal of its own. Further down there may be one, as some agents run their
+// commands in one. What a person starts in T3's terminal isn't T3's, whatever
+// environment it has, and what left T3's processes, as a tmux server does, isn't
+// either.
+func (p Proc) IsStartedByT3(pid int) bool {
+	below, t3 := p.belowT3(pid)
+	if last := len(below) - 1; last >= 0 && p.isLauncher(below[last]) {
+		below = below[:last]
+	}
+	return len(below) > 0 && !hasOwnTerminal(below[len(below)-1:], t3)
+}
+
+// belowT3 returns process pid and its parents up to the one right below T3, and T3.
+// There are none if T3 isn't among them, or if that can't be told.
+func (p Proc) belowT3(pid int) (below []Process, t3 Process) {
 	lineage, err := p.Lineage(pid)
 	if err != nil {
-		return false
+		return nil, Process{}
 	}
-	t3 := slices.IndexFunc(lineage, func(process Process) bool { return process.Name == t3Name })
-	return t3 > 0 && !hasOwnTerminal(lineage[:t3], lineage[t3])
+	at := slices.IndexFunc(lineage, func(process Process) bool { return process.Name == t3Name })
+	if at < 0 {
+		return nil, Process{}
+	}
+	return lineage[:at], lineage[at]
 }
 
 // StandsDownForT3 says that this process, one of C3's direct adapters, offers no

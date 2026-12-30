@@ -1470,10 +1470,8 @@ func (m *member) dispatch(ctx context.Context, chat *chatState, send handover, m
 				return err
 			case word != "" && raw != "":
 				text += word + "\n"
-			case slices.Contains(about.Files, word): // many files that are too large would fill the note
-				about.Files = append(about.Files, "(The same goes for another "+attachment.Kind+".)")
 			case word != "":
-				about.Files = append(about.Files, word)
+				about.Files = withFile(about.Files, word, attachment.Kind)
 			case file.ID != "":
 				attachments = append(attachments, file)
 			}
@@ -1803,6 +1801,15 @@ func notFetched(kind, reason string) string {
 		note += ". " + strings.TrimSuffix(offerUpload, ".")
 	}
 	return "(" + note + ".)"
+}
+
+// withFile adds what is to say of a file. For one that shares its kind and its reason with an earlier one, it says so in a few
+// words, as many files that are too large would fill the note. They stand below that one: below another they'd be about that.
+func withFile(files []string, word, kind string) []string {
+	if at := slices.Index(files, word); at >= 0 {
+		return slices.Insert(files, at+1, "(The same goes for another "+kind+".)")
+	}
+	return append(files, word)
 }
 
 // cutName keeps a file's name within the 255 characters T3 takes, and its extension.

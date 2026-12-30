@@ -153,18 +153,24 @@ func TestAMissingFieldTurnsOffWhatNeedsIt(t *testing.T) {
 	}
 }
 
-// What an agent sends with a tool is in its input, so without it forwarding would go on and forward nothing.
-func TestAToolCallWithoutItsInputTurnsForwardingOff(t *testing.T) {
-	var update struct {
-		Event struct{ Payload map[string]any }
-	}
-	if err := json.Unmarshal(recorded(t, "tool call"), &update); err != nil {
-		t.Fatal(err)
-	}
-	delete(update.Event.Payload, "input")
-	raw, _ := json.Marshal(update.Event.Payload)
-	if event, _ := (&Contract{off: map[Feature]string{}}).decodeEvent("turn-item.updated", raw); event.Broken != Forwarding {
-		t.Errorf("read as %+v", event)
+// Without these, C3 would go on and do nothing: what an agent sends with a tool is in its input, and the ordinal tells whether a
+// compaction is a new one.
+func TestAnItemThatWouldDoNothingTurnsItsFeatureOff(t *testing.T) {
+	for _, test := range []struct {
+		item, field string
+		off         Feature
+	}{{"tool call", "input", Forwarding}, {"compaction", "ordinal", Notices}} {
+		var update struct {
+			Event struct{ Payload map[string]any }
+		}
+		if err := json.Unmarshal(recorded(t, test.item), &update); err != nil {
+			t.Fatal(err)
+		}
+		delete(update.Event.Payload, test.field)
+		raw, _ := json.Marshal(update.Event.Payload)
+		if event, _ := (&Contract{off: map[Feature]string{}}).decodeEvent("turn-item.updated", raw); event.Broken != test.off {
+			t.Errorf("a %s without its %s is read as %+v", test.item, test.field, event)
+		}
 	}
 }
 

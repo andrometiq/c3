@@ -47,6 +47,7 @@ type sleepAgent struct {
 	pushed []string
 	asks   []ipc.AskResultMsg
 	woken  time.Time       // as the last answer to a claim said
+	since  time.Time       // as the last word to look said
 	hasRow map[string]bool // also after a restart
 	frames []string
 }
@@ -242,6 +243,11 @@ func (a *sleepAgent) run(peer *ipc.Conn) {
 				a.mu.Unlock()
 			case ipc.OpSessionAwake:
 				kind = "awake"
+				var awake ipc.SessionAwakeMsg
+				_ = json.Unmarshal(raw, &awake)
+				a.mu.Lock()
+				a.since = awake.Since
+				a.mu.Unlock()
 			case ipc.OpPermissionVerdict:
 				kind = "verdict"
 			case ipc.OpFetchQueueResult:
@@ -1047,6 +1053,9 @@ func TestASleepingThreadHasNoOtherWayToItsMessages(t *testing.T) {
 	if res, err := rig.b.Drain(DrainSpec{Source: source, Target: t3TestTopic, SourceName: "other", TargetName: "c3"}); err != nil || res.NudgeSent || !res.NoticeSent {
 		t.Errorf("a drain told the thread: %+v %v", res, err)
 	}
+	if got, want := rig.drainNotices(), []string{"↩︎ 1 drained in from «other» — 2 total queued. The T3 thread here gets them once you wake it."}; !slices.Equal(got, want) {
+		t.Errorf("the topic reads %q, want %q", got, want)
+	}
 	rig.expectAsleep()
 	rig.wakes()
 	rig.expect(2)
@@ -1079,6 +1088,12 @@ func TestAThreadGetsWhatIsDrainedIntoItsTopicAtOnce(t *testing.T) {
 	if got := rig.agent.kinds()[frames:]; !slices.Equal(got, []string{"awake", "look"}) {
 		t.Errorf("the adapter got %q, want one word to look and the look", got)
 	}
+	rig.agent.mu.Lock()
+	since := rig.agent.since
+	rig.agent.mu.Unlock()
+	if !since.Equal(woken.Woken) || since.IsZero() { // another time would count as another waking
+		t.Errorf("the adapter hears that the thread is awake since %v, want %v", since, woken.Woken)
+	}
 	for _, sent := range rig.ch.sendRepliesSnapshot() {
 		if strings.Contains(sent.Text, "fetch_queue") {
 			t.Errorf("the topic reads %q", sent.Text)
@@ -1086,6 +1101,47 @@ func TestAThreadGetsWhatIsDrainedIntoItsTopicAtOnce(t *testing.T) {
 	}
 	if now := rig.b.sleepOf(rig.holder()); now != woken {
 		t.Errorf("the drain changed the thread's sleep from %+v to %+v", woken, now)
+	}
+}
+
+// drainNotices are the lines on drains in the topics.
+func (rig *sleepRig) drainNotices() (notices []string) {
+	for _, sent := range rig.ch.sendRepliesSnapshot() {
+		if strings.Contains(sent.Text, "drained in from") {
+			notices = append(notices, sent.Text)
+		}
+	}
+	return notices
+}
+
+// A broker that is about to restart starts nothing any more, and an adapter that is away hears nothing. The thread looks at its
+// queue as it connects again, and has no fetch_queue that the topic could tell it to run.
+func TestADrainThatAThreadIsNotToldOf(t *testing.T) {
+	for name, change := range map[string]func(*sleepRig){
+		"the broker restarts": func(rig *sleepRig) { rig.b.prompts.draining.Store(true) },
+		"the adapter is away": func(rig *sleepRig) { rig.holder().MarkDisconnected() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newSleepRig(t)
+			frames := len(rig.agent.kinds())
+			topic := int64(999)
+			source := MakeRouteKey("telegram", guestTestGroup, &topic)
+			if err := rig.b.Queue.Append(queueRouteKey(source), messageFrom(guestTestGroup, guestTestOwner, 50, "§1")); err != nil {
+				t.Fatal(err)
+			}
+			change(rig)
+			res, err := rig.b.Drain(DrainSpec{Source: source, Target: t3TestTopic, SourceName: "other", TargetName: "c3"})
+			if err != nil || res.NudgeSent || !res.NoticeSent || res.Appended != 1 {
+				t.Errorf("the drain: %+v %v", res, err)
+			}
+			if got, want := rig.drainNotices(), []string{"↩︎ 1 drained in from «other» — 1 total queued. The T3 thread here gets them by itself."}; !slices.Equal(got, want) {
+				t.Errorf("the topic reads %q, want %q", got, want)
+			}
+			time.Sleep(20 * time.Millisecond)
+			if got := rig.agent.kinds()[frames:]; slices.Contains(got, "awake") { // a look of the start may still come
+				t.Errorf("the adapter got %q", got)
+			}
+		})
 	}
 }
 

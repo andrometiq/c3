@@ -53,7 +53,10 @@ func TestAgyT3Tools_ClosedExactSetExcludesRouting(t *testing.T) {
 			t.Fatalf("IsAgyT3Tool(%q) = false, want true", name)
 		}
 	}
-	for _, excluded := range []string{"attach", "detach", "output", "fetch_queue", "topics", "", "REPLY", "reply_extra", "mcp_c3_t3_reply"} {
+	if !IsAgyT3Tool("topics") {
+		t.Fatal("IsAgyT3Tool(\"topics\") = false, want true: it only lists")
+	}
+	for _, excluded := range []string{"attach", "detach", "output", "fetch_queue", "", "REPLY", "reply_extra", "mcp_c3_t3_reply"} {
 		if IsAgyT3Tool(excluded) {
 			t.Fatalf("IsAgyT3Tool(%q) = true, want false", excluded)
 		}

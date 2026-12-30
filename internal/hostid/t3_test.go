@@ -130,22 +130,39 @@ func TestOnlyAnEndedProcessIsLeftOut(t *testing.T) {
 
 func TestIsInsideT3(t *testing.T) {
 	inTerminal := func(p *proctest.Process) { p.Terminal = 34817 }
+	byHand := func(p *proctest.Process) { p.Terminal = 34816 }
 	shell := proctest.Process{PID: middlePID, Parent: serverPID, Name: "bash", Terminal: 34817}
 	for name, test := range map[string]struct {
-		tree []proctest.Process
-		want bool
+		tree        []proctest.Process
+		want        bool // whether it is inside T3
+		wantStarted bool // whether T3 started it, or what it runs for
 	}{
-		"agent of T3":              {[]proctest.Process{server, launcher, agent, caller}, true},
-		"agent started by a shell": {[]proctest.Process{server, launcher, proctest.Process{PID: middlePID, Parent: launcherPID, Name: "sh"}, with(agent, func(p *proctest.Process) { p.Parent = middlePID }), caller}, true},
+		"agent of T3":              {[]proctest.Process{server, launcher, agent, caller}, true, true},
+		"T3 without its launcher":  {[]proctest.Process{server, with(agent, func(p *proctest.Process) { p.Parent = serverPID }), caller}, true, true},
+		"agent started by a shell": {[]proctest.Process{server, launcher, proctest.Process{PID: middlePID, Parent: launcherPID, Name: "sh"}, with(agent, func(p *proctest.Process) { p.Parent = middlePID }), caller}, true, true},
+		"in an agent's terminal":   {[]proctest.Process{server, launcher, agent, with(caller, inTerminal)}, false, true},
+		"T3 started by hand":       {[]proctest.Process{with(server, byHand), with(launcher, byHand), with(agent, byHand), with(caller, byHand)}, true, true},
+		"typed in the terminal of that one": {[]proctest.Process{with(server, byHand), shell, with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }),
+			with(caller, inTerminal)}, false, false},
+		"typed below the launcher": {[]proctest.Process{server, launcher, with(shell, func(p *proctest.Process) { p.Parent = launcherPID }),
+			with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }), caller}, false, false},
+		"typed below a launcher of another name": {[]proctest.Process{server, with(launcher, func(p *proctest.Process) { p.Name = "node" }),
+			with(shell, func(p *proctest.Process) { p.Parent = launcherPID }), with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }), caller}, false, false},
+		"in tmux, started there": {[]proctest.Process{server, {PID: middlePID, Parent: 1, Name: "tmux: server"},
+			with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }), caller}, false, false},
 		"typed in T3's terminal": {[]proctest.Process{server, shell, with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }),
-			with(caller, inTerminal)}, false},
-		"typed there, own session": {[]proctest.Process{server, shell, with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }), caller}, false},
-		"no T3":                    {[]proctest.Process{with(agent, func(p *proctest.Process) { p.Parent = 1 }), caller}, false},
-		"a parent that is gone":    {[]proctest.Process{agent, caller}, false},
+			with(caller, inTerminal)}, false, false},
+		"typed there, own session": {[]proctest.Process{server, shell, with(with(agent, inTerminal), func(p *proctest.Process) { p.Parent = middlePID }), caller}, false, false},
+		"no T3":                    {[]proctest.Process{with(agent, func(p *proctest.Process) { p.Parent = 1 }), caller}, false, false},
+		"a parent that is gone":    {[]proctest.Process{agent, caller}, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := proctest.Tree(t, test.tree...).IsInsideT3(callerPID); got != test.want {
+			proc := proctest.Tree(t, test.tree...)
+			if got := proc.IsInsideT3(callerPID); got != test.want {
 				t.Fatalf("IsInsideT3 = %v, want %v", got, test.want)
+			}
+			if got := proc.IsStartedByT3(callerPID); got != test.wantStarted {
+				t.Fatalf("IsStartedByT3 = %v, want %v", got, test.wantStarted)
 			}
 		})
 	}

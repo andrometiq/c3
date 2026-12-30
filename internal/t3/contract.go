@@ -84,7 +84,7 @@ var records = map[string]struct {
 	"item/subagent":           {Forwarding, as[TurnItem], "id runId? status startedAt? completedAt? childThreadId?"},
 	"item/file_change":        {Blocked, as[TurnItem], "id"},
 	"item/web_search":         {Blocked, as[TurnItem], "id"},
-	"item/compaction":         {Notices, as[TurnItem], "id status"},
+	"item/compaction":         {Notices, as[TurnItem], "id status ordinal"},
 	"item/proposed_plan":      {Notices, as[TurnItem], "id runId?"},
 	"item/error":              {Notices, as[TurnItem], "id runId? status failure.class failure.message retry~.attempt"},
 

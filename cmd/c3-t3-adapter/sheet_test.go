@@ -325,6 +325,24 @@ func TestWhyAFileIsNotThere(t *testing.T) {
 	}
 }
 
+// Two files of a kind can have failed for different reasons.
+func TestTheSameGoesOnlyForAFileWithTheSameReason(t *testing.T) {
+	server, chat, _ := connectedChat(t)
+	in := message(1, "look")
+	chat.set(func() { chat.noFile = map[string]string{} })
+	for _, file := range [][3]string{{"document", "a", "expired"}, {"document", "b", "file is too big"}, {"photo", "c", "expired"}, {"document", "d", "expired"},
+		{"document", "e", "file is too big"}, {"document", "f", "expired"}} {
+		in.Attachments = append(in.Attachments, c3types.Attachment{Kind: file[0], FileID: file[1]})
+		chat.set(func() { chat.noFile[file[1]] = file[2] })
+	}
+	chat.push(in)
+	const another = "(The same goes for another document.)"
+	want := asJSON([]string{notFetched("document", "expired"), another, another, notFetched("document", "file is too big"), another, notFetched("photo", "expired")})
+	if text := waitForTexts(t, server, 1)[0]; !strings.Contains(text, `"files":`+want) {
+		t.Errorf("the agent gets %q, want the files %s", text, want)
+	}
+}
+
 func TestAFileThatC3CannotRead(t *testing.T) {
 	server, chat, _ := connectedChat(t)
 	chat.files["a.pdf"] = t.TempDir() + "/a.pdf"

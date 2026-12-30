@@ -131,7 +131,7 @@ func TestPluginTextsWorkInClaudeCodeAndInT3(t *testing.T) {
 		named   []string // in both forms
 		says    string
 	}{
-		"attach.md":      {`allowed-tools: ["mcp__plugin_c3_c3__attach", "mcp__plugin_c3_c3__topics", "AskUserQuestion"]`, []string{"attach"}, "answer goes to the chat that asked"},
+		"attach.md":      {`allowed-tools: ["mcp__plugin_c3_c3__attach", "mcp__plugin_c3_c3__topics", "AskUserQuestion"]`, []string{"attach", "topics"}, "answer goes to the chat that asked"},
 		"detach.md":      {`allowed-tools: ["mcp__plugin_c3_c3__detach"]`, []string{"detach"}, "In T3 Code"},
 		"output.md":      {`allowed-tools: ["mcp__plugin_c3_c3__output"]`, []string{"output"}, "`asker`"},
 		"on-the-go.md":   {`allowed-tools: ["mcp__plugin_c3_c3__attach", "AskUserQuestion"]`, []string{"attach"}, "answer goes to the chat that asked"},
@@ -153,7 +153,7 @@ func TestPluginTextsWorkInClaudeCodeAndInT3(t *testing.T) {
 		if !strings.Contains(strings.ToLower(body), strings.ToLower(tools.says)) || !strings.Contains(body, "T3 Code") {
 			t.Errorf("%s: it doesn't say how it is in T3 (%q)", file, tools.says)
 		}
-		if strings.Contains(body, inT3+"fetch_queue") || strings.Contains(body, inT3+"topics") {
+		if strings.Contains(body, inT3+"fetch_queue") {
 			t.Errorf("%s: it names a tool that T3's agents don't have", file)
 		}
 	}

@@ -23,7 +23,7 @@ import (
 func runSessions(_ []string) error {
 	cwd, _ := os.Getwd()
 	pid := proctree.BestEffortCallerPID()
-	sessions, err := fetchSessions(ipc.ListSessionsReq{PID: pid, CWD: cwd})
+	sessions, err := fetchSessions(ipc.ListSessionsReq{PID: pid, CWD: cwd, Thread: callerThread(pid)})
 	if err != nil {
 		return err
 	}

@@ -52,6 +52,7 @@ var agyT3Tools = []string{
 	"retranscribe",
 	"upload_link",
 	"watch",
+	"topics",
 }
 
 // AgyT3Tools returns a copy of the closed set of auto-approvable C3 MCP tool

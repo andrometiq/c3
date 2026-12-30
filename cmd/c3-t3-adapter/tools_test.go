@@ -107,6 +107,9 @@ func newTestThread(t *testing.T, id string) *testThread {
 				thread.session.DispatchAskRegistered(shown)
 				answer, _ := json.Marshal(ipc.AskResultMsg{Op: ipc.OpAskResult, AskID: question.AskID, Answer: ipc.AskAnswer{Selected: question.Options}})
 				thread.session.DispatchAskResult(answer)
+			case ipc.OpListTopics:
+				list, _ := json.Marshal(ipc.TopicsListMsg{Op: ipc.OpTopicsList, Topics: []ipc.TopicEntry{{ChatID: -100, TopicID: 281, Name: "plans", Group: "main"}}})
+				thread.session.DispatchTopicsList(list)
 			case ipc.OpRetranscribe:
 				var asked ipc.RetranscribeReq
 				_ = json.Unmarshal(raw, &asked)
@@ -279,7 +282,7 @@ func TestAMessageTypedInT3IsAnsweredThere(t *testing.T) {
 func TestToolsOfAnUnconnectedThread(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
 	for _, tool := range agentTools(nil) {
-		if tool.Name == "attach" {
+		if tool.Name == "attach" || tool.Name == "topics" {
 			continue
 		}
 		if text, failed := runTool(context.Background(), thread, tool.Name, map[string]any{"text": "hi", "asked_to_send": true}); !failed || text != apartText {
@@ -323,8 +326,35 @@ func TestTheListOfTopicsHasOnlyWhatWorksInT3(t *testing.T) {
 	thread := newTestThread(t, "a").detached()
 	thread.proposal = &ipc.Proposal{Action: "pick_topic", Suggestions: []ipc.PickSuggestion{{Kind: "create", Name: "plans"}}, HasMore: true, WebAvailable: true}
 	text, _ := runTool(context.Background(), thread, "attach", nil)
-	if !strings.Contains(text, `Create new topic "plans"`) || strings.Contains(text, "web") || strings.Contains(text, "`topics` tool") || !strings.HasSuffix(text, moreTopicsText) {
+	if !strings.Contains(text, `Create new topic "plans"`) || strings.Contains(text, "web") || strings.Count(text, "`topics` tool") != 1 || !strings.HasSuffix(text, moreTopicsText) {
 		t.Errorf("the agent reads %q", text)
+	}
+}
+
+// It is the tool of the terminals' adapters, and the list helps most before a thread has a chat. It names projects, so only
+// a run that an operator began gets it.
+func TestTopicsAreListedWithAndWithoutAChat(t *testing.T) {
+	session := adaptercore.NewSession("test")
+	standalone := session.Tools(nil)["topics"]
+	at := slices.IndexFunc(agentTools(nil), func(tool *mcp.Tool) bool { return tool.Name == "topics" })
+	if at < 0 || standalone == nil || asJSON(agentTools(nil)[at].InputSchema) != asJSON(standalone.InputSchema) {
+		t.Fatalf("the tool isn't that of the other adapters: %v", standalone)
+	}
+	for name, thread := range map[string]*testThread{"with a chat": newTestThread(t, "a"), "without one": newTestThread(t, "b").detached()} {
+		if text, failed := runTool(t.Context(), thread, "topics", nil); failed || !strings.Contains(text, "plans") {
+			t.Errorf("%s: %q", name, text)
+		}
+		if got, replies := thread.seen(); len(got) != 1 || string(got[0]) != `{"op":"list_topics"}` || replies != 0 {
+			t.Errorf("%s: the broker received %s", name, got)
+		}
+	}
+	others := newTestThread(t, "c")
+	others.isByOperator = false
+	if text, failed := runTool(t.Context(), others, "topics", nil); !failed || text != notListedText {
+		t.Errorf("another's run gets %q", text)
+	}
+	if got, _ := others.seen(); len(got) != 0 {
+		t.Errorf("another's run asked the broker %s", got)
 	}
 }
 
@@ -394,6 +424,9 @@ func TestToolDescriptions(t *testing.T) {
 		_, hasChannel := tool.InputSchema.(map[string]any)["properties"].(map[string]any)["channel"]
 		if goesToOne := slices.Contains([]string{"reply", "edit_message", "react", "poll", "stop_poll", "watch", "upload_link"}, tool.Name); hasChannel != goesToOne {
 			t.Errorf("%s: channel offered: %v", tool.Name, hasChannel)
+		}
+		if tool.Annotations.ReadOnlyHint != (tool.Name == "topics") {
+			t.Errorf("%s: read-only hint is wrong", tool.Name)
 		}
 		isAdding := tool.Annotations.DestructiveHint != nil && !*tool.Annotations.DestructiveHint
 		if changes := slices.Contains([]string{"edit_message", "stop_poll", "watch", "attach", "detach", "output"}, tool.Name); isAdding == changes {
