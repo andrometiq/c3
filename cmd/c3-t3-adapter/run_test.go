@@ -2002,7 +2002,12 @@ func TestAntigravityAskedModeKeepsClosingAnswerAfterToolReply(t *testing.T) {
 			`provider-thread.updated {"id":"p","driver":"antigravity"}`,
 			fmt.Sprintf(`run.updated {"id":"run:1","ordinal":1,"status":"running","userMessageId":%q,"providerThreadId":"p"}`, msg1),
 		)
-		settle()
+		eventually(t, "run:1 recorded direct RunSheet", func() (ok bool) {
+			adapter.members[threadID].locked(func() {
+				ok = adapter.members[threadID].RunSheet["run:1"] == sheetReplyDirect
+			})
+			return ok
+		})
 
 		// Lower to auto mid-run and queue msg 2 (which updates chat.SheetReply to "asked").
 		server.tell(inT3("auto", "agy"))
@@ -2011,7 +2016,15 @@ func TestAntigravityAskedModeKeepsClosingAnswerAfterToolReply(t *testing.T) {
 		waitForTexts(t, server, 2)
 		msg2 := server.last()["messageId"].(string)
 		server.tell(fmt.Sprintf(`run.updated {"id":"run:2","ordinal":2,"status":"queued","userMessageId":%q,"providerThreadId":"p"}`, msg2))
-		settle()
+		// fakeT3 without hasQueue emits run:2 as "running" on message.dispatch; wait until the
+		// explicit queued update is applied so currentRun() is back on run:1 before Replying().
+		eventually(t, "run:2 is queued so run:1 is current", func() (ok bool) {
+			adapter.members[threadID].locked(func() {
+				ok = adapter.members[threadID].runs["run:2"].Status == "queued" &&
+					adapter.members[threadID].currentRun() == "run:1"
+			})
+			return ok
+		})
 
 		if err := toolsOf(t, adapter).Replying(routeID(alpha()), true)(); err != nil {
 			t.Fatal(err)

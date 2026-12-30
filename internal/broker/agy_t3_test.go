@@ -14,6 +14,7 @@ import (
 	"github.com/Andrometiq/c3/internal/c3types"
 	"github.com/Andrometiq/c3/internal/ipc"
 	"github.com/Andrometiq/c3/internal/mappings"
+	"github.com/Andrometiq/c3/internal/testutil"
 )
 
 func TestAgyT3AttachmentReadOpensForDownloadingThreadOnly(t *testing.T) {
@@ -316,7 +317,7 @@ func TestAgyT3PolicyAckWaitsUntilQueuedToolCallClears(t *testing.T) {
 	}
 	t.Cleanup(releaseOnce)
 
-	sock := filepath.Join(t.TempDir(), "c3.sock")
+	sock := filepath.Join(testutil.ShortTempDir(t), "c3.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)

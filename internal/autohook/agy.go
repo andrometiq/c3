@@ -270,8 +270,9 @@ func agyAttachmentReadPath(args json.RawMessage, attachmentDirs []string) string
 		return ""
 	}
 	// Compare the exact string the host will open, as Claude's hook does: a
-	// padded path is not the attachment file, so it is not auto-approved.
-	if filePath == "" {
+	// padded path is not the attachment file, so it is not auto-approved
+	// (reject whitespace explicitly since Windows Lstat strips trailing spaces).
+	if filePath == "" || strings.TrimSpace(filePath) != filePath {
 		return ""
 	}
 	for _, attachmentDir := range attachmentDirs {

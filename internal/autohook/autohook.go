@@ -229,6 +229,9 @@ func attachmentReadPath(in hookInput, attachmentDirs []string) string {
 	if in.ToolName != "Read" || json.Unmarshal(in.ToolInput, &input) != nil || json.Unmarshal(input["file_path"], &filePath) != nil {
 		return ""
 	}
+	if filePath == "" || strings.TrimSpace(filePath) != filePath {
+		return ""
+	}
 	for _, attachmentDir := range attachmentDirs {
 		if filepath.Dir(filepath.Clean(filePath)) != filepath.Clean(attachmentDir) {
 			continue
