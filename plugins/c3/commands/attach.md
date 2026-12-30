@@ -6,7 +6,7 @@ allowed-tools: ["mcp__plugin_c3_c3__attach", "mcp__plugin_c3_c3__topics", "AskUs
 
 User typed: $ARGUMENTS
 
-Call `mcp__plugin_c3_c3__attach` with `expr` set to the user's argument string ("$ARGUMENTS" verbatim). The broker parses it (rules in `docs/COMMANDS.md`) and either:
+Call `mcp__plugin_c3_c3__attach`, or `mcp__c3_t3__attach` in a thread of T3 Code, with `expr` set to the user's argument string ("$ARGUMENTS" verbatim). The broker parses it (rules in `docs/COMMANDS.md`) and either:
 - Silent-claims and returns `attached to "<name>"`
 - Returns a proposal (`create` / `use_existing_other_group` / `disambiguate_dm` / `force_steal`) requiring confirmation
 
@@ -25,6 +25,12 @@ If the response is **needs_confirmation** with proposal action:
 - **`disambiguate_dm`**: Ask the user via `AskUserQuestion` whether they meant the topic named "dm" or the actual Telegram DM. On topic → `attach(topic_id=<the topic_id from the proposal>)`. On DM → `attach(target="dm", steal=true)` (steal=true bypasses the disambiguation check).
 
 - **`force_steal`**: Ask the user via `AskUserQuestion` — show holder cli/pid/cwd from the proposal — whether to evict and take the claim. On yes → re-invoke with `steal=true`. On no → leave it.
+
+**In T3 Code** the plugin's own tools are off, and `mcp__c3_t3__attach` differs in three points:
+
+- Another Telegram topic takes the place of the one that the thread had; its web chat and boards stay. Nothing becomes "the output": each answer goes to the chat that asked.
+- There is no `topics` tool. If the list says that there are more topics, the user can name any of them.
+- T3 may ask the user before the call, as only they decide which chats a thread has.
 
 For successful attach: just display the broker's response. No extra commentary.
 

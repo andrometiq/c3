@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Andrometiq/c3/plugins/c3/skills"
 )
 
 const pluginCommandsDir = "../../plugins/c3/commands/"
@@ -117,5 +119,62 @@ func TestReloadConfigCommandsUseBrokerSubcommand(t *testing.T) {
 	}
 	if !foundAgy {
 		t.Fatal("agy skill c3-reload-config not found")
+	}
+}
+
+// In T3 Code the plugin's own tools are off, and C3's come from the MCP server c3_t3. So each text that names a tool names
+// both. T3 asks the user before attach, detach and output (D058, D068), which an allowed-tools line would end.
+func TestPluginTextsWorkInClaudeCodeAndInT3(t *testing.T) {
+	const own, inT3 = "mcp__plugin_c3_c3__", "mcp__c3_t3__"
+	for file, tools := range map[string]struct {
+		allowed string
+		named   []string // in both forms
+		says    string
+	}{
+		"attach.md":      {`allowed-tools: ["mcp__plugin_c3_c3__attach", "mcp__plugin_c3_c3__topics", "AskUserQuestion"]`, []string{"attach"}, "answer goes to the chat that asked"},
+		"detach.md":      {`allowed-tools: ["mcp__plugin_c3_c3__detach"]`, []string{"detach"}, "In T3 Code"},
+		"output.md":      {`allowed-tools: ["mcp__plugin_c3_c3__output"]`, []string{"output"}, "`asker`"},
+		"on-the-go.md":   {`allowed-tools: ["mcp__plugin_c3_c3__attach", "AskUserQuestion"]`, []string{"attach"}, "answer goes to the chat that asked"},
+		"off-the-go.md":  {`allowed-tools: ["mcp__plugin_c3_c3__detach"]`, []string{"detach"}, "answer goes to the chat that asked"},
+		"magic-link.md":  {`allowed-tools: ["mcp__plugin_c3_c3__attach", "mcp__plugin_c3_c3__reply", "Read", "Write"]`, []string{"attach", "reply"}, "In T3 Code"},
+		"fetch.md":       {`allowed-tools: ["mcp__plugin_c3_c3__fetch_queue"]`, nil, "waiting messages by itself"},
+		"fetch-queue.md": {`allowed-tools: ["mcp__plugin_c3_c3__fetch_queue"]`, nil, "waiting messages by itself"},
+		"status.md":      {"allowed-tools: Bash(c3-broker status)", nil, "answer goes to the chat that asked"},
+	} {
+		frontmatter, body := commandFile(t, file)
+		if !hasLine(frontmatter, tools.allowed) {
+			t.Errorf("%s: its allowed-tools changed: %q", file, frontmatter)
+		}
+		for _, tool := range tools.named {
+			if !strings.Contains(body, "`"+own+tool+"`") || !strings.Contains(body, "`"+inT3+tool+"`") {
+				t.Errorf("%s: it doesn't name %s for both", file, tool)
+			}
+		}
+		if !strings.Contains(strings.ToLower(body), strings.ToLower(tools.says)) || !strings.Contains(body, "T3 Code") {
+			t.Errorf("%s: it doesn't say how it is in T3 (%q)", file, tools.says)
+		}
+		if strings.Contains(body, inT3+"fetch_queue") || strings.Contains(body, inT3+"topics") {
+			t.Errorf("%s: it names a tool that T3's agents don't have", file)
+		}
+	}
+
+	files, err := filepath.Glob(pluginCommandsDir + "*.md")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no command files found: %v", err)
+	}
+	for _, file := range files {
+		if frontmatter, _ := commandFile(t, filepath.Base(file)); strings.Contains(strings.Join(frontmatter, "\n"), inT3) {
+			t.Errorf("%s: its head allows a tool of T3's", file)
+		}
+	}
+
+	head, body, _ := strings.Cut(skills.Board, "\n---\n")
+	for _, tool := range []string{own + "attach", inT3 + "attach"} {
+		if !strings.Contains(body, "`"+tool+"`") {
+			t.Errorf("the board skill doesn't name %s", tool)
+		}
+	}
+	if strings.Contains(head, "allowed-tools") {
+		t.Error("the board skill allows tools")
 	}
 }

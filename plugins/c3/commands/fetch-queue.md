@@ -6,6 +6,8 @@ allowed-tools: ["mcp__plugin_c3_c3__fetch_queue"]
 
 Pull the held inbound Telegram messages for this session's attached topic by calling `mcp__plugin_c3_c3__fetch_queue`, then render them for me.
 
+**In T3 Code** there is no `fetch_queue` tool, and nothing to fetch: C3 gives a connected thread its waiting messages by itself, in order. Say so in one line, and look for no other way. If messages do wait, the thread sleeps: `/wake` in its chat brings them.
+
 - Argument (optional): `$ARGUMENTS`
 - If no argument was given, call it with `limit: "all"` — drain the entire queue in one shot.
 - If the argument is a positive integer N, call it with `limit: N` — fetch the oldest N.

@@ -11,8 +11,9 @@ there and approves it.
 Only the session that made a board, or that the owner gave it to, can hold it, and it stays with
 that session after a resume.
 
-Boards need C3's own tools (`attach`, `reply`). A thread in T3 Code can hold boards beside its
-Telegram topic, if its agent has C3's tools there. Background for people: `docs/BOARD.md` in the C3 repo.
+Boards need C3's own tools (`attach`, `reply`): in Claude Code `mcp__plugin_c3_c3__attach` and so on, in a
+thread of T3 Code `mcp__c3_t3__attach` and so on. Such a thread can hold boards beside its Telegram topic and the web
+chat, and has no output route: each answer goes to the chat that asked. Background for people: `docs/BOARD.md` in the C3 repo.
 
 **Why a board at all.** It exists so the owner grasps the work and decides without facing a wall
 of text or losing track when many points are open at once. It succeeds only if they understand and
@@ -26,7 +27,7 @@ comparison, a timeline or a before/after suits others. Short words, one point pe
 ## 1. Make or re-hold the board
 
 1. Pick a name: `^[a-z0-9][a-z0-9-]{0,39}$` (lowercase letters, digits, `-`), not `assets`.
-2. Call `attach expr="+board:<name>"` (in Claude Code, `mcp__plugin_c3_c3__attach`). It adds the
+2. Call `attach expr="+board:<name>"`. It adds the
    board beside the routes you hold and keeps your output route (if you hold nothing else, the
    board becomes it). The result gives the link, the rules and, for a new board only, the
    starter page.
@@ -127,10 +128,11 @@ for the screens of a flow, with a canvas to zoom.
   rides only the first part. Give the file a short `caption` saying what changed ("Shorter pricing
   table"): it names that version in the page's history.
 - Name `channel="board:<name>"` on every `reply`, `edit_message` and `react` meant for the
-  board. Without it the call goes to your output route, the owner's chat, not the board.
+  board. Without it the call goes to your output route, the owner's chat, not the board (in T3 Code
+  to the chat that asked, which can be another one).
 - Send the owner the link where they are talking to you, following your output mode: in your
   terminal answer in CLI mode, or a `reply` without `channel` (your output route) in Telegram or
-  web mode; never on the board. Add "long-press, Open in browser": Telegram's in-app browser keeps
+  web mode; in T3 Code in your answer, there or in the chat that asked; never on the board. Add "long-press, Open in browser": Telegram's in-app browser keeps
   its own cookies, so the owner would have to sign in again there.
 
 ## 4. Answer the owner
